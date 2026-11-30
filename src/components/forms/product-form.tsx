@@ -39,11 +39,16 @@ export function ProductForm({ initialValues, productId, onSuccess }: ProductForm
     active: initialValues?.active ?? true,
   });
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [priceChangeConfirmed, setPriceChangeConfirmed] = useState(false);
+  const [priceChangeReason, setPriceChangeReason] = useState('');
   const createMutation = useCreateProductMutation();
   const updateMutation = useUpdateProductMutation();
+  const priceChanged = Boolean(productId)
+    && Number(formState.default_unit_price) !== Number(initialValues?.default_unit_price ?? 0);
 
   function handleChange(field: keyof typeof formState, value: string | number | boolean) {
     setFormState((current) => ({ ...current, [field]: value }));
+    if (field === 'default_unit_price') setPriceChangeConfirmed(false);
   }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -55,10 +60,26 @@ export function ProductForm({ initialValues, productId, onSuccess }: ProductForm
       setNotification({ type: 'error', message: validation.error.errors.map((item) => item.message).join(', ') });
       return;
     }
+    if (priceChanged && !priceChangeConfirmed) {
+      setNotification({ type: 'error', message: 'Confirm that this price change applies only to new transactions.' });
+      return;
+    }
+    if (priceChanged && priceChangeReason.trim().length < 3) {
+      setNotification({ type: 'error', message: 'Enter a reason for the price change.' });
+      return;
+    }
 
     try {
       if (productId) {
-        await updateMutation.mutateAsync({ id: productId, payload: formState });
+        await updateMutation.mutateAsync({
+          id: productId,
+          payload: {
+            ...formState,
+            ...(priceChanged ? { price_change_confirmed: true, price_change_reason: priceChangeReason.trim() } : {}),
+          },
+        });
+        setPriceChangeConfirmed(false);
+        setPriceChangeReason('');
         setNotification({ type: 'success', message: 'Product updated successfully' });
       } else {
         await createMutation.mutateAsync(formState);
@@ -133,6 +154,11 @@ export function ProductForm({ initialValues, productId, onSuccess }: ProductForm
             className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none"
           />
         </label>
+        {priceChanged && <div className="space-y-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+          <p>This change applies to new Visits only. Existing Visit price snapshots will not be recalculated. Historical Visits missing a snapshot must be reviewed before this price can be changed.</p>
+          <label className="flex items-start gap-2"><input type="checkbox" checked={priceChangeConfirmed} onChange={(event) => setPriceChangeConfirmed(event.target.checked)} className="mt-1" /><span>I confirm this price change applies to new transactions only.</span></label>
+          <label className="block">Reason for this price change<textarea value={priceChangeReason} onChange={(event) => setPriceChangeReason(event.target.value)} maxLength={500} required className="mt-1 block w-full rounded-xl border border-amber-400 bg-white px-3 py-2" /></label>
+        </div>}
         <label className="block text-sm text-slate-700">
           Currency
           <input

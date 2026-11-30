@@ -9,6 +9,8 @@ import { TransactionJournalRepository } from '@/repositories/TransactionJournalR
 import { OperationIdempotencyRepository } from '@/repositories/OperationIdempotencyRepository';
 import { VisitRepository, type VisitLogRecord } from '@/repositories/VisitRepository';
 import { ConflictError, NotFoundError, ServiceError, ValidationError } from './errors';
+import { multiplyDecimalByInteger } from '@/lib/reporting/financialDecimal.mjs';
+import { nonNegativeInteger } from '@/lib/visitSupplyInput.mjs';
 
 export interface CreateSupplyPayload {
   vendor_id: string;
@@ -60,14 +62,7 @@ function validateString(value: unknown, fieldName: string, required = false): st
 }
 
 function validateQuantity(value: unknown): number {
-  const quantity = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
-  if (!Number.isFinite(quantity)) {
-    throw new ValidationError('quantity must be a number.');
-  }
-  if (quantity <= 0) {
-    throw new ValidationError('Quantity must be greater than zero.');
-  }
-  return quantity;
+  return nonNegativeInteger(value, 'quantity', { allowZero: false });
 }
 
 function validateClientTransactionId(value: unknown): string {
@@ -315,14 +310,16 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
       }
 
       const [productRows] = await connection.execute<any[]>(
-        'SELECT product_id, default_unit_price FROM products WHERE product_id = ? LIMIT 1',
+        'SELECT product_id, default_unit_price FROM products WHERE product_id = ? LIMIT 1 FOR UPDATE',
         [productId],
       );
       if (productRows.length === 0) {
         throw new NotFoundError('Product', productId);
       }
-      const unitPrice = Number(productRows[0].default_unit_price) || 0;
-      const totalValue = quantity * unitPrice;
+      const unitPriceSnapshot = String(productRows[0].default_unit_price ?? '0.00');
+      const unitPrice = Number(unitPriceSnapshot) || 0;
+      const visitExpectedCashSnapshot = multiplyDecimalByInteger(unitPriceSnapshot, quantity);
+      const totalValue = Number(visitExpectedCashSnapshot);
 
       if (salesRepId) {
         const [salesRepRows] = await connection.execute<any[]>(
@@ -395,8 +392,8 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
         stock_sold: 0,
         stock_added: quantity,
         cash_collected: 0,
-        expected_cash: totalValue,
-        unit_price: unitPrice,
+        expected_cash: visitExpectedCashSnapshot,
+        unit_price: unitPriceSnapshot,
         closing_stock: Number(vendorInventory.current_stock) + quantity,
         payment_method: 'supply',
         payment_reference: paymentReference,

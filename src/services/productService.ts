@@ -3,6 +3,20 @@ import type { Product } from '@/lib/types';
 import { ProductRepository } from '@/repositories/ProductRepository';
 import { IdSequenceRepository } from '@/repositories/IdSequenceRepository';
 import { ValidationError } from './errors';
+import { randomUUID } from 'node:crypto';
+import { decimalToMinorUnits, minorUnitsToDecimal } from '@/lib/reporting/financialDecimal.mjs';
+
+function formatSqlDateTime(date: Date): string {
+  return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function normalizeCatalogPrice(value: unknown): string {
+  try {
+    return minorUnitsToDecimal(decimalToMinorUnits(String(value)));
+  } catch {
+    throw new ValidationError('default_unit_price must be a valid DECIMAL(18,2) amount.');
+  }
+}
 
 function normalizeBoolean(value: unknown): boolean {
   if (value === undefined || value === null || value === '') {
@@ -83,6 +97,12 @@ function validateProductUpdatePayload(payload: Record<string, unknown>) {
       throw new ValidationError('active must be true or false.');
     }
   }
+  if (payload.price_change_confirmed !== undefined && typeof payload.price_change_confirmed !== 'boolean') {
+    throw new ValidationError('price_change_confirmed must be true or false.');
+  }
+  if (payload.price_change_reason !== undefined && typeof payload.price_change_reason !== 'string') {
+    throw new ValidationError('price_change_reason must be a string.');
+  }
 }
 
 export async function getProducts(active?: boolean | string, category?: string): Promise<Product[]> {
@@ -127,7 +147,7 @@ export async function createProduct(payload: Record<string, unknown>): Promise<P
       suffix += 1;
     }
 
-    const now = new Date().toISOString();
+    const now = new Date();
     const createdBy = payload.created_by === undefined ? null : String(payload.created_by);
     const updatedBy = payload.updated_by === undefined ? null : String(payload.updated_by);
 
@@ -141,8 +161,8 @@ export async function createProduct(payload: Record<string, unknown>): Promise<P
       currency: String(payload.currency),
       low_stock_threshold: Number(payload.low_stock_threshold),
       active: true,
-      date_created: now.split('T')[0],
-      last_updated: now,
+      date_created: now.toISOString().slice(0, 10),
+      last_updated: formatSqlDateTime(now),
       created_by: createdBy,
       updated_by: updatedBy,
     });
@@ -151,20 +171,51 @@ export async function createProduct(payload: Record<string, unknown>): Promise<P
 
 export async function updateProduct(productId: string, payload: Record<string, unknown>): Promise<Product> {
   validateProductUpdatePayload(payload);
-  const repo = new ProductRepository(getPool());
+  const requestedPrice = payload.default_unit_price === undefined
+    ? undefined
+    : normalizeCatalogPrice(payload.default_unit_price);
 
-  const updatePayload: Record<string, unknown> = {};
-  if (payload.product_name !== undefined) updatePayload.product_name = String(payload.product_name);
-  if (payload.category !== undefined) updatePayload.category = String(payload.category);
-  if (payload.unit !== undefined) updatePayload.unit = String(payload.unit);
-  if (payload.default_unit_price !== undefined) updatePayload.default_unit_price = Number(payload.default_unit_price);
-  if (payload.currency !== undefined) updatePayload.currency = String(payload.currency);
-  if (payload.low_stock_threshold !== undefined) updatePayload.low_stock_threshold = Number(payload.low_stock_threshold);
-  if (payload.active !== undefined) updatePayload.active = normalizeBoolean(payload.active);
-  if (payload.updated_by !== undefined) {
-    updatePayload.updated_by = payload.updated_by === null ? null : String(payload.updated_by);
-  }
-  updatePayload.last_updated = new Date().toISOString();
+  return transaction(async (connection) => {
+    const repo = new ProductRepository(connection);
+    const currentPrice = await repo.getUnitPriceForUpdate(productId);
+    const priceChanged = requestedPrice !== undefined && currentPrice !== requestedPrice;
 
-  return repo.update(productId, updatePayload as any);
+    if (priceChanged) {
+      if (payload.price_change_confirmed !== true) {
+        throw new ValidationError('Confirm that this product price change applies to new transactions only.');
+      }
+      const reason = typeof payload.price_change_reason === 'string' ? payload.price_change_reason.trim() : '';
+      if (reason.length < 3 || reason.length > 500) {
+        throw new ValidationError('Provide a price-change reason between 3 and 500 characters.');
+      }
+      const actorId = typeof payload.updated_by === 'string' ? payload.updated_by.trim() : '';
+      if (!actorId) throw new ValidationError('The authenticated user is required to record a price change.');
+
+      const pendingVisitCount = await repo.countUnmappedLegacySupplyVisits(productId);
+      if (pendingVisitCount > 0) {
+        throw new ValidationError(`Price change blocked: ${pendingVisitCount} historical supply Visit(s) still need an approved valuation snapshot. Snapshot or explicitly review those records before changing this product price.`);
+      }
+
+      await repo.recordPriceChange({
+        price_change_id: randomUUID(),
+        product_id: productId,
+        previous_unit_price: currentPrice,
+        new_unit_price: requestedPrice,
+        changed_by: actorId,
+        change_reason: reason,
+      });
+    }
+
+    const updatePayload: Record<string, unknown> = {};
+    if (payload.product_name !== undefined) updatePayload.product_name = String(payload.product_name);
+    if (payload.category !== undefined) updatePayload.category = String(payload.category);
+    if (payload.unit !== undefined) updatePayload.unit = String(payload.unit);
+    if (requestedPrice !== undefined) updatePayload.default_unit_price = requestedPrice;
+    if (payload.currency !== undefined) updatePayload.currency = String(payload.currency);
+    if (payload.low_stock_threshold !== undefined) updatePayload.low_stock_threshold = Number(payload.low_stock_threshold);
+    if (payload.active !== undefined) updatePayload.active = normalizeBoolean(payload.active);
+    if (payload.updated_by !== undefined) updatePayload.updated_by = payload.updated_by === null ? null : String(payload.updated_by);
+    updatePayload.last_updated = formatSqlDateTime(new Date());
+    return repo.update(productId, updatePayload as any);
+  });
 }

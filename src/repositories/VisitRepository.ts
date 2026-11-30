@@ -1,6 +1,7 @@
 import type { RepositoryDbClient } from './types';
 import { BaseRepository } from './BaseRepository';
 import { NotFoundError } from './errors';
+import { assertVisitSnapshotFieldsUnchanged } from '@/lib/visitSupplyInput.mjs';
 
 export interface VisitLogRecord {
   visit_id: string;
@@ -14,8 +15,8 @@ export interface VisitLogRecord {
   stock_added: number;
   cash_collected: number;
   cash_collection_date?: string | null;
-  expected_cash: number;
-  unit_price: number;
+  expected_cash: number | string;
+  unit_price: number | string;
   closing_stock: number;
   payment_method: string;
   payment_reference?: string;
@@ -44,10 +45,10 @@ export interface CreateVisitPayload {
   opening_stock: number;
   stock_sold: number;
   stock_added: number;
-  cash_collected: number;
+  cash_collected: number | string;
   cash_collection_date?: string | null;
-  expected_cash: number;
-  unit_price: number;
+  expected_cash: number | string;
+  unit_price: number | string;
   closing_stock: number;
   payment_method: string;
   payment_reference?: string;
@@ -65,8 +66,6 @@ export interface UpdateVisitPayload {
   stock_sold?: number;
   stock_added?: number;
   cash_collected?: number;
-  expected_cash?: number;
-  unit_price?: number;
   closing_stock?: number;
   payment_method?: string;
   payment_reference?: string;
@@ -203,6 +202,7 @@ export class VisitRepository extends BaseRepository {
   }
 
   public async update(visitId: string, updates: UpdateVisitPayload): Promise<VisitLogRecord> {
+    assertVisitSnapshotFieldsUnchanged(updates as unknown as Record<string, unknown>);
     const parts: string[] = [];
     const params: unknown[] = [];
 
@@ -210,21 +210,9 @@ export class VisitRepository extends BaseRepository {
       parts.push('stock_sold = ?');
       params.push(updates.stock_sold);
     }
-    if (updates.stock_added !== undefined) {
-      parts.push('stock_added = ?');
-      params.push(updates.stock_added);
-    }
     if (updates.cash_collected !== undefined) {
       parts.push('cash_collected = ?');
       params.push(updates.cash_collected);
-    }
-    if (updates.expected_cash !== undefined) {
-      parts.push('expected_cash = ?');
-      params.push(updates.expected_cash);
-    }
-    if (updates.unit_price !== undefined) {
-      parts.push('unit_price = ?');
-      params.push(updates.unit_price);
     }
     if (updates.closing_stock !== undefined) {
       parts.push('closing_stock = ?');

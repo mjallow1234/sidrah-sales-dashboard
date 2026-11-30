@@ -77,6 +77,8 @@ export async function updateProduct(
     currency: string;
     low_stock_threshold: number;
     active: boolean;
+    price_change_confirmed: boolean;
+    price_change_reason: string;
   }>
 ) {
   const result = await fetchJson<{ status: string; data: Product }>(`/api/products/${encodeURIComponent(id)}`, {

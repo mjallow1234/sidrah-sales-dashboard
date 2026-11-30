@@ -30,3 +30,6 @@ Thumbs.db
 .env.test
 
 tsconfig.tsbuildinfo
+
+# Local historical valuation source data; never include in application releases.
+/docs/financial-report-historical-valuation-preview-2026-11-17.csv

@@ -9,6 +9,8 @@ import { TransactionJournalRepository } from '@/repositories/TransactionJournalR
 import { OperationIdempotencyRepository } from '@/repositories/OperationIdempotencyRepository';
 import { AgentAccountabilityRepository } from '@/repositories/AgentAccountabilityRepository';
 import { isAgentRole } from '@/lib/authorization';
+import { multiplyDecimalByInteger } from '@/lib/reporting/financialDecimal.mjs';
+import { nonNegativeInteger, nonNegativeMoney, requiredText } from '@/lib/visitSupplyInput.mjs';
 
 export interface CreateVisitPayload {
   vendor_id: string;
@@ -45,23 +47,6 @@ class HttpError extends Error {
     super(message);
     this.status = status;
   }
-}
-
-function toNumber(value: unknown): number {
-  if (typeof value === 'number') {
-    return value;
-  }
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value);
-    if (!Number.isNaN(parsed)) {
-      return parsed;
-    }
-  }
-  throw new HttpError(400, 'Invalid numeric value.');
-}
-
-function isNonNegativeNumber(value: unknown): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
 function getDateString(date: Date): string {
@@ -141,8 +126,8 @@ async function getExistingVisitResult(clientTransactionId: string): Promise<Visi
 }
 
 export async function createVisit(payload: CreateVisitPayload): Promise<VisitResult> {
-  const vendorId = String(payload.vendor_id ?? '');
-  const productId = String(payload.product_id ?? '');
+  const vendorId = requiredText(payload.vendor_id, 'vendor_id');
+  const productId = requiredText(payload.product_id, 'product_id');
   const rawSalesRepId = payload.sales_rep_id;
   if (rawSalesRepId !== undefined && rawSalesRepId !== null && typeof rawSalesRepId !== 'string') {
     throw new HttpError(400, 'sales_rep_id must be a valid sales representative ID or be omitted.');
@@ -152,12 +137,13 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
     throw new HttpError(400, 'sales_rep_id is required for agents.');
   }
   const salesRepId = salesRepIdValue || null;
-  const paymentMethod = String(payload.payment_method ?? '');
+  const paymentMethod = requiredText(payload.payment_method, 'payment_method');
 
   // Stock Sold is no longer part of the operational model; any client-supplied value is ignored.
   const stockSold = 0;
-  const stockAdded = Number(payload.stock_added);
-  const cashCollected = Number(payload.cash_collected);
+  const stockAdded = nonNegativeInteger(payload.stock_added, 'stock_added');
+  const cashCollectedDecimal = nonNegativeMoney(payload.cash_collected, 'cash_collected');
+  const cashCollected = Number(cashCollectedDecimal);
 
   const clientTransactionId = validateClientTransactionId(payload.client_transaction_id);
   const paymentReference = payload.payment_reference ? String(payload.payment_reference) : '';
@@ -307,7 +293,7 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
     }
 
     const [productRows] = (await connection.execute(
-      'SELECT product_id, default_unit_price FROM products WHERE product_id = ?',
+      'SELECT product_id, default_unit_price FROM products WHERE product_id = ? FOR UPDATE',
       [productId]
     )) as [any[], unknown];
     if (productRows.length === 0) {
@@ -328,7 +314,8 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       });
       throw new HttpError(400, 'Invalid product_id.');
     }
-    const unitPrice = Number(productRows[0].default_unit_price) || 0;
+    const unitPriceSnapshot = String(productRows[0].default_unit_price ?? '0.00');
+    const unitPrice = Number(unitPriceSnapshot) || 0;
 
     if (salesRepId) {
       const [salesRepRows] = (await connection.execute(
@@ -417,7 +404,8 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
 
     // A visit no longer creates debt from a reported sale. If stock is added during
     // a visit, that is a supply event and creates obligation the same way /supply does.
-    const addedStockValue = stockAdded * unitPrice;
+    const visitExpectedCashSnapshot = multiplyDecimalByInteger(unitPriceSnapshot, stockAdded);
+    const addedStockValue = Number(visitExpectedCashSnapshot);
     const closingStock = openingStock - stockSold + stockAdded;
 
     const [balanceRows] = (await connection.execute(
@@ -525,10 +513,10 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       opening_stock: openingStock,
       stock_sold: stockSold,
       stock_added: stockAdded,
-      cash_collected: cashCollected,
+      cash_collected: cashCollectedDecimal,
       cash_collection_date: cashCollectionDate,
-      expected_cash: addedStockValue,
-      unit_price: unitPrice,
+      expected_cash: visitExpectedCashSnapshot,
+      unit_price: unitPriceSnapshot,
       closing_stock: closingStock,
       payment_method: paymentMethod,
       payment_reference: paymentReference,
