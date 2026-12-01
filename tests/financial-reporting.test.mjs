@@ -68,16 +68,19 @@ test('supply report treats zero or missing catalogue prices as unvalued, not fre
   assert.match(ui, /Free or promotional supplies are not separately identified by the current Visit records/);
   assert.match(ui, /One-time legacy price snapshot pending/);
   assert.doesNotMatch(ui, /Product date records need review/);
-  assert.match(route, /\['valuation_status', 'Valuation status'\]/);
+  const csv = await read('../src/lib/reporting/supplyCsvExport.mjs');
+  assert.match(csv, /\['valuation_status', 'Valuation status'\]/);
 });
 
 test('supply report CSV exports the same catalogue-derived row values and unknown-price status', async () => {
   const route = await read('../src/app/api/reports/supplies/route.ts');
   const repository = await read('../src/repositories/reports/FinancialReportsRepository.ts');
-  assert.match(route, /getSupplyReport\(request\.nextUrl\.searchParams, csv\)/);
-  assert.match(route, /rowsToCsv\(csvColumns, all\.transactions\.items\)/);
-  assert.match(route, /Historical supplied value/);
-  assert.match(route, /Unit price snapshot used/);
+  const csv = await read('../src/lib/reporting/supplyCsvExport.mjs');
+  assert.match(route, /getSupplyReport\(params, csv\)/);
+  assert.match(route, /getSupplyCsvExport\(report, exportView, \(params\.get\('search'\) \?\? ''\)\.trim\(\)\.slice\(0, 120\)\)/);
+  assert.match(route, /rowsToCsv\(exported\.columns, exported\.rows\)/);
+  assert.match(csv, /Historical supplied value/);
+  assert.match(csv, /Unit price snapshot used/);
   assert.match(repository, /valuation_status: String\(row\.valuation_status\)/);
 });
 
@@ -97,7 +100,7 @@ test('ordinary supply report keeps its summary and renders one local tab section
   assert.match(supply, /section === 'unavailable'/);
   assert.match(supply, /section === 'reversed'/);
   assert.match(supply, /sticky top-0[\s\S]*Metric label="Supplied quantity"[\s\S]*Metric label="Historical supplied value/);
-  assert.match(supply, /reportQuery\(\{ \.\.\.filters, search: detailSearch, format: 'csv' \}\)/);
+  assert.match(supply, /buildSupplyCsvQuery\(filters/);
   assert.equal((supply.match(/useReportQuery<SupplyReport>/g) ?? []).length, 1, 'tab changes should not create separate report requests');
 });
 
@@ -116,6 +119,7 @@ test('supply detail search is server-side across active, unavailable, and revers
   const repository = await read('../src/repositories/reports/FinancialReportsRepository.ts');
   const service = await read('../src/services/reports/financialReportService.ts');
   const ui = await read('../src/components/reports/reports-shell.tsx');
+  const csv = await read('../src/lib/reporting/supplyCsvExport.mjs');
   assert.match(service, /search: \(params\.get\('search'\) \?\? ''\)\.trim\(\)\.slice\(0, 120\)/);
   assert.match(repository, /CAST\(vl\.visit_id AS CHAR\) LIKE :detailSearch/);
   assert.match(repository, /v\.vendor_name LIKE :detailSearch/);
@@ -128,7 +132,7 @@ test('supply detail search is server-side across active, unavailable, and revers
   assert.match(ui, /Search all matching Visits/);
   assert.match(ui, /setDetailSearch\(detailSearchDraft\.trim\(\)\)/);
   assert.match(ui, /search: detailSearch, page, pageSize: 50/);
-  assert.match(ui, /format: 'csv' \}\)\}/);
+  assert.match(csv, /format: 'csv'/);
 });
 
 test('unavailable price wording distinguishes pending review from an actual review', async () => {

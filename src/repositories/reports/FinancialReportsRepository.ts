@@ -33,7 +33,8 @@ export class FinancialReportsRepository extends BaseRepository {
     params.endDate = filters.endDate;
     if (filters.productId) { clauses.push('vl.product_id = :productId'); params.productId = filters.productId; }
     if (filters.vendorId) { clauses.push('vl.vendor_id = :vendorId'); params.vendorId = filters.vendorId; }
-    if (filters.salesRepId) { clauses.push('vl.sales_rep_id = :salesRepId'); params.salesRepId = filters.salesRepId; }
+    if (filters.salesRepId === '__unassigned__') clauses.push('vl.sales_rep_id IS NULL');
+    else if (filters.salesRepId) { clauses.push('vl.sales_rep_id = :salesRepId'); params.salesRepId = filters.salesRepId; }
     return clauses.join(' AND ');
   }
 

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { defaultReportDateRange, formatDecimal } from '@/lib/reporting/financialDecimal.mjs';
 import { downloadFinancialReport, fetchFinancialReport, reportQuery } from '@/lib/api/financialReports';
+import { buildSupplyCsvQuery, supplyCsvFilename } from '@/lib/reporting/supplyCsvExport.mjs';
 import { HistoricalValuationManagement } from '@/components/reports/historical-valuation-management';
 
 type ReportTab = 'supplies' | 'balances' | 'closing' | 'expenses';
@@ -49,8 +50,7 @@ function Table({ columns, rows, empty }: { columns: Array<[string, string, boole
   return <div className="overflow-x-auto rounded-xl border border-slate-200"><table className="min-w-full divide-y divide-slate-200 text-sm"><thead className="bg-slate-50"><tr>{columns.map(([, label]) => <th key={label} className="whitespace-nowrap px-3 py-3 text-left font-medium text-slate-600">{label}</th>)}</tr></thead><tbody className="divide-y divide-slate-100 bg-white">{rows.map((row, index) => <tr key={String(row.visit_id ?? row.expense_id ?? row.vendor_id ?? row.product_id ?? `${index}`)}>{columns.map(([key, , isMoney]) => <td key={key} className="whitespace-nowrap px-3 py-3 text-slate-700">{isMoney ? (row.valuation_status && row[key] == null ? 'Unavailable' : money(row[key])) : tableField(row, key)}</td>)}</tr>)}</tbody></table></div>;
 }
 
-function SearchableReportTable({ columns, rows, empty, pageSize = 25 }: { columns: Array<[string, string, boolean?]>; rows: SupplyRow[]; empty: string; pageSize?: number }) {
-  const [search, setSearch] = useState('');
+function SearchableReportTable({ columns, rows, empty, search, onSearchChange, pageSize = 25 }: { columns: Array<[string, string, boolean?]>; rows: SupplyRow[]; empty: string; search: string; onSearchChange: (value: string) => void; pageSize?: number }) {
   const [page, setPage] = useState(1);
   const filtered = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
@@ -61,7 +61,7 @@ function SearchableReportTable({ columns, rows, empty, pageSize = 25 }: { column
   const currentPage = Math.min(page, pages);
   const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
   return <div className="space-y-3">
-    <label className="block max-w-sm text-sm text-slate-600">Search these records<input value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} className="mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2" placeholder="Search this section" /></label>
+    <label className="block max-w-sm text-sm text-slate-600">Search these records<input value={search} maxLength={120} onChange={(event) => { onSearchChange(event.target.value); setPage(1); }} className="mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2" placeholder="Search this section" /></label>
     <Table columns={columns} rows={visible} empty={empty} />
     {filtered.length > pageSize && <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600"><span>{filtered.length} matching records · page {currentPage} of {pages}</span><div className="flex gap-2"><button type="button" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)} className="rounded-lg border px-3 py-1.5 disabled:opacity-40">Previous</button><button type="button" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)} className="rounded-lg border px-3 py-1.5 disabled:opacity-40">Next</button></div></div>}
   </div>;
@@ -136,6 +136,12 @@ function SupplyReport({ canManageHistoricalValuation }: { canManageHistoricalVal
   const [page, setPage] = useState(1);
   const [detailSearchDraft, setDetailSearchDraft] = useState('');
   const [detailSearch, setDetailSearch] = useState('');
+  const [breakdownSearch, setBreakdownSearch] = useState('');
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportMode, setExportMode] = useState<'all' | 'product' | 'customer' | 'representative' | 'current'>('all');
+  const [exportSelection, setExportSelection] = useState('');
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState('');
   const [section, setSection] = useState<'overview' | 'products' | 'customers' | 'representatives' | 'visits' | 'unavailable' | 'reversed'>('overview');
   const sections = [
     ['overview', 'Overview'], ['products', 'By Product'], ['customers', 'By Customer/Vendor'],
@@ -145,12 +151,42 @@ function SupplyReport({ canManageHistoricalValuation }: { canManageHistoricalVal
   const query = reportQuery({ ...filters, search: detailSearch, page, pageSize: 50 });
   const report = useReportQuery<SupplyReport>('supplies', `/api/reports/supplies?${query}`);
   const data = report.data;
+  const selectionRows = exportMode === 'product' ? data?.products ?? [] : exportMode === 'customer' ? data?.customers ?? [] : exportMode === 'representative' ? data?.salesRepresentatives ?? [] : [];
+  const exportNeedsSelection = exportMode === 'product' || exportMode === 'customer' || exportMode === 'representative';
+  const exportQuery = (mode: typeof exportMode, selection: string) => buildSupplyCsvQuery(filters, {
+    scope: mode, selection, section, detailSearch, breakdownSearch,
+  });
+  const startSupplyExport = async () => {
+    if (!data || (exportNeedsSelection && !exportSelection)) return;
+    setExportBusy(true); setExportError('');
+    const selected = exportNeedsSelection ? exportSelection : '';
+    const currentView = exportMode === 'current' ? section : '';
+    try {
+      await downloadFinancialReport(`/api/reports/supplies?${exportQuery(exportMode, selected)}`, supplyCsvFilename(exportMode, selected, currentView));
+      setExportOpen(false); setExportSelection('');
+    } catch (cause) {
+      setExportError(cause instanceof Error ? cause.message : 'CSV export failed.');
+    } finally { setExportBusy(false); }
+  };
   return <section className="space-y-5">
     <HistoricalValuationManagement canManage={canManageHistoricalValuation} />
     <p className="text-sm text-slate-600">Supply date uses the Visit date in the Africa/Banjul reporting calendar. Only non-reversed Visits with stock_added greater than zero are included. Historical supplied value uses the existing Visit or approved legacy valuation snapshot calculation. Delivery Requests and Delivery Payments are not added. This is a stock value measure, not the amount charged or collected.</p>
     <DateFilters dates={draft} setDates={setDraft} apply={() => { setFilters({ ...draft, ...draftIds }); setPage(1); }} />
     <div className="grid gap-3 sm:grid-cols-3"><label className="text-sm text-slate-600">Product ID<input className="mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2" value={draftIds.productId} onChange={(event) => setDraftIds({ ...draftIds, productId: event.target.value })} /></label><label className="text-sm text-slate-600">Customer/vendor ID<input className="mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2" value={draftIds.vendorId} onChange={(event) => setDraftIds({ ...draftIds, vendorId: event.target.value })} /></label><label className="text-sm text-slate-600">Sales representative ID<input className="mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2" value={draftIds.salesRepId} onChange={(event) => setDraftIds({ ...draftIds, salesRepId: event.target.value })} /></label></div>
-    <div className="flex justify-end"><CsvButton path={`/api/reports/supplies?${reportQuery({ ...filters, search: detailSearch, format: 'csv' })}`} filename="supplied-quantity-value.csv" /></div>
+    <div className="flex justify-end"><button type="button" className="rounded-xl border border-slate-300 px-3 py-2 text-sm" onClick={() => { setExportMode('all'); setExportSelection(''); setExportError(''); setExportOpen(true); }}>Export CSV</button></div>
+    {exportOpen && <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/30 p-4" onMouseDown={(event) => { if (event.target === event.currentTarget && !exportBusy) setExportOpen(false); }}>
+      <section role="dialog" aria-modal="true" aria-labelledby="supply-export-title" className="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 shadow-xl">
+        <div><h3 id="supply-export-title" className="text-lg font-semibold text-slate-900">Export Supplies CSV</h3><p className="mt-1 text-sm text-slate-600">Applied dates and report filters are preserved. Exports include every matching record across all pages.</p></div>
+        <label className="block text-sm text-slate-700">Export scope<select className="mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2" value={exportMode} onChange={(event) => { setExportMode(event.target.value as typeof exportMode); setExportSelection(''); setExportError(''); }}>
+          <option value="all">All records</option><option value="product">By product</option><option value="customer">By customer/vendor</option><option value="representative">By sales representative</option><option value="current">Current view ({sections.find(([key]) => key === section)?.[1]})</option>
+        </select></label>
+        {exportNeedsSelection && <label className="block text-sm text-slate-700">{exportMode === 'product' ? 'Product' : exportMode === 'customer' ? 'Customer/vendor' : 'Sales representative'}<select className="mt-1 block w-full rounded-xl border border-slate-300 px-3 py-2" value={exportSelection} onChange={(event) => setExportSelection(event.target.value)}>
+          <option value="">Select one…</option>{selectionRows.map((row, index) => { const value = row.id == null ? (exportMode === 'representative' ? '__unassigned__' : '') : String(row.id); return value ? <option key={`${value}-${index}`} value={value}>{field(row.name)}{row.id == null ? '' : ` (${value})`}</option> : null; })}
+        </select></label>}
+        {exportError && <p role="alert" className="text-sm text-red-700">{exportError}</p>}
+        <div className="flex justify-end gap-2"><button type="button" disabled={exportBusy} onClick={() => setExportOpen(false)} className="rounded-xl border border-slate-300 px-4 py-2 text-sm">Cancel</button><button type="button" disabled={!data || exportBusy || (exportNeedsSelection && !exportSelection)} onClick={startSupplyExport} className="rounded-xl bg-sidrah-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{exportBusy ? 'Preparing…' : 'Export CSV'}</button></div>
+      </section>
+    </div>}
     {report.isLoading ? <p>Loading supplied quantity and value?</p> : report.error ? <p role="alert" className="text-red-700">{report.error.message}</p> : data && <>
       <div className="sticky top-0 z-10 space-y-3 rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-sm backdrop-blur">
         <div className="grid gap-3 sm:grid-cols-3"><Metric label="Supplied quantity" value={data.summary.supplied_quantity} /><Metric label="Historical supplied value (known-price items)" value={data.summary.supplied_value} isMoney /><Metric label="Qualifying Visits" value={data.summary.visit_count} /></div>
@@ -159,11 +195,11 @@ function SupplyReport({ canManageHistoricalValuation }: { canManageHistoricalVal
         {Number(data.summary.unvalued_quantity) === 0 && Number(data.summary.pending_snapshot_visit_count) === 0 && <p className="text-sm text-emerald-800">All qualifying supply quantities have a saved Visit or approved legacy price snapshot.</p>}
         <p className="text-sm text-slate-600">Excluded reversed Visits: <strong>{field(data.summary.excluded_reversed_visit_count)}</strong> ({field(data.summary.excluded_reversed_quantity)} units).</p>
       </div>
-      <nav className="flex gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-2" aria-label="Supplied quantity and value sections">{sections.map(([key, label]) => <button key={key} type="button" aria-pressed={section === key} onClick={() => { setSection(key); setPage(1); }} className={'shrink-0 rounded-lg px-3 py-2 text-sm font-medium ' + (section === key ? 'bg-sidrah-600 text-white shadow-sm' : 'text-slate-700 hover:bg-white')}>{label}</button>)}</nav>
+      <nav className="flex gap-2 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50 p-2" aria-label="Supplied quantity and value sections">{sections.map(([key, label]) => <button key={key} type="button" aria-pressed={section === key} onClick={() => { setSection(key); setPage(1); setBreakdownSearch(''); }} className={'shrink-0 rounded-lg px-3 py-2 text-sm font-medium ' + (section === key ? 'bg-sidrah-600 text-white shadow-sm' : 'text-slate-700 hover:bg-white')}>{label}</button>)}</nav>
       {section === 'overview' && <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4"><h3 className="font-semibold">Overview</h3><p className="text-sm text-slate-700">{field(data.summary.visit_count)} qualifying Visits contributed {field(data.summary.supplied_quantity)} units and {money(data.summary.supplied_value)} in known historical stock value for the applied filters. {Number(data.summary.unvalued_quantity) > 0 ? `${field(data.summary.unvalued_quantity)} units remain unvalued and are excluded from that monetary total.` : 'All included quantities have a known valuation.'}</p><p className="text-sm text-slate-600">The amount above is the value of stock supplied, not the amount charged or cash collected. Collection-only Visits, reversed Visits, Delivery Requests and Delivery Payments are excluded from active supply totals.</p></div>}
-      {section === 'products' && <div className="space-y-3"><h3 className="font-semibold">By Product</h3><SearchableReportTable columns={[["name", "Product"], ["id", "Product ID"], ["visit_count", "Visits"], ["supplied_quantity", "Quantity"], ["supplied_value", "Known historical value", true], ["unvalued_quantity", "Unavailable quantity"], ["pending_snapshot_quantity", "Pending snapshot quantity"]]} rows={data.products} empty="No qualifying supply Visits for this period." /></div>}
-      {section === 'customers' && <div className="space-y-3"><h3 className="font-semibold">By Customer/Vendor</h3><SearchableReportTable columns={[["name", "Customer/vendor"], ["id", "Customer ID"], ["visit_count", "Visits"], ["supplied_quantity", "Quantity"], ["supplied_value", "Known historical value", true], ["unvalued_quantity", "Unavailable quantity"], ["pending_snapshot_quantity", "Pending snapshot quantity"]]} rows={data.customers} empty="No customer supply totals." /></div>}
-      {section === 'representatives' && <div className="space-y-3"><h3 className="font-semibold">By Sales Representative</h3><p className="text-sm text-slate-600">Records without a representative assignment appear as Unknown.</p><SearchableReportTable columns={[["name", "Representative"], ["id", "Representative ID"], ["visit_count", "Visits"], ["supplied_quantity", "Quantity"], ["supplied_value", "Known historical value", true], ["unvalued_quantity", "Unavailable quantity"], ["pending_snapshot_quantity", "Pending snapshot quantity"]]} rows={data.salesRepresentatives} empty="No representative supply totals." /></div>}
+      {section === 'products' && <div className="space-y-3"><h3 className="font-semibold">By Product</h3><SearchableReportTable search={breakdownSearch} onSearchChange={setBreakdownSearch} columns={[["name", "Product"], ["id", "Product ID"], ["visit_count", "Visits"], ["supplied_quantity", "Quantity"], ["supplied_value", "Known historical value", true], ["unvalued_quantity", "Unavailable quantity"], ["pending_snapshot_quantity", "Pending snapshot quantity"]]} rows={data.products} empty="No qualifying supply Visits for this period." /></div>}
+      {section === 'customers' && <div className="space-y-3"><h3 className="font-semibold">By Customer/Vendor</h3><SearchableReportTable search={breakdownSearch} onSearchChange={setBreakdownSearch} columns={[["name", "Customer/vendor"], ["id", "Customer ID"], ["visit_count", "Visits"], ["supplied_quantity", "Quantity"], ["supplied_value", "Known historical value", true], ["unvalued_quantity", "Unavailable quantity"], ["pending_snapshot_quantity", "Pending snapshot quantity"]]} rows={data.customers} empty="No customer supply totals." /></div>}
+      {section === 'representatives' && <div className="space-y-3"><h3 className="font-semibold">By Sales Representative</h3><p className="text-sm text-slate-600">Records without a representative assignment appear as Unknown.</p><SearchableReportTable search={breakdownSearch} onSearchChange={setBreakdownSearch} columns={[["name", "Representative"], ["id", "Representative ID"], ["visit_count", "Visits"], ["supplied_quantity", "Quantity"], ["supplied_value", "Known historical value", true], ["unvalued_quantity", "Unavailable quantity"], ["pending_snapshot_quantity", "Pending snapshot quantity"]]} rows={data.salesRepresentatives} empty="No representative supply totals." /></div>}
       {section === 'visits' && <div className="space-y-3"><h3 className="font-semibold">Visit Details</h3><SupplyDetailSearch draft={detailSearchDraft} setDraft={setDetailSearchDraft} applied={detailSearch} onApply={() => { setDetailSearch(detailSearchDraft.trim()); setPage(1); }} onClear={() => { setDetailSearchDraft(''); setDetailSearch(''); setPage(1); }} /><VisitRecordTable kind="active" rows={data.transactions.items} empty="No qualifying supply Visits match these filters." /><Pagination page={page} pageSize={data.transactions.pageSize} count={data.transactions.totalCount} onChange={setPage} /></div>}
       {section === 'unavailable' && <div className="space-y-3"><h3 className="font-semibold">Unavailable Valuations</h3><p className="text-sm text-amber-900">These active supply Visits have no approved historical price. Quantities remain included; no monetary value is assumed.</p><SupplyDetailSearch draft={detailSearchDraft} setDraft={setDetailSearchDraft} applied={detailSearch} onApply={() => { setDetailSearch(detailSearchDraft.trim()); setPage(1); }} onClear={() => { setDetailSearchDraft(''); setDetailSearch(''); setPage(1); }} /><VisitRecordTable kind="unavailable" rows={data.unavailableTransactions.items} empty="No unavailable valuations match these filters." /><Pagination page={page} pageSize={data.unavailableTransactions.pageSize} count={data.unavailableTransactions.totalCount} onChange={setPage} /></div>}
       {section === 'reversed' && <div className="space-y-3"><h3 className="font-semibold">Reversed Visits</h3><p className="text-sm text-slate-600">These source rows remain visible for audit and are excluded from all active supply totals.</p><SupplyDetailSearch draft={detailSearchDraft} setDraft={setDetailSearchDraft} applied={detailSearch} onApply={() => { setDetailSearch(detailSearchDraft.trim()); setPage(1); }} onClear={() => { setDetailSearchDraft(''); setDetailSearch(''); setPage(1); }} /><VisitRecordTable kind="reversed" rows={data.excludedReversedTransactions.items} empty="No reversed Visits match these filters." /><Pagination page={page} pageSize={data.excludedReversedTransactions.pageSize} count={data.excludedReversedTransactions.totalCount} onChange={setPage} /></div>}
