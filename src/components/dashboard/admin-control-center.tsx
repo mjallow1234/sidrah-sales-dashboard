@@ -8,6 +8,7 @@ import { useDeliveriesQuery, useFactoryInventoryQuery, useFactoryMovementsQuery,
 import { useVendorBalancesQuery } from '@/lib/hooks/queries';
 import { DormantVendorsModal } from '@/components/dashboard/dormant-vendors-modal';
 import { vendorHref } from '@/lib/navigation/vendorNavigation';
+import { DATE_RANGE_PRESETS, getDateRangeForPreset, matchingDatePreset, type DateRangePresetId } from '@/lib/dateRangePresets.mjs';
 import { useAdminDashboardSummaryQuery } from '@/lib/hooks/use-admin-dashboard-summary';
 import type {
   AdminDashboardFilters,
@@ -29,26 +30,9 @@ const trendMetrics: Array<{ id: AdminDashboardTrendMetric; label: string; unit: 
   { id: 'supplied_value', label: 'Supplied Value', unit: 'currency' },
 ];
 
-const datePresets = [
-  { label: 'Today', days: 1 },
-  { label: 'This Week', days: 7 },
-  { label: 'This Month', days: 30 },
-  { label: 'Last 30 Days', days: 30 },
-  { label: 'Last 3 Months', days: 90 },
-  { label: 'This Year', days: 365 },
-];
-
-function formatDate(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
-
 function defaultFilters(): AdminDashboardFilters {
-  const end = new Date();
-  const start = new Date();
-  start.setDate(end.getDate() - 29);
   return {
-    startDate: formatDate(start),
-    endDate: formatDate(end),
+    ...getDateRangeForPreset('last30Days'),
   };
 }
 
@@ -375,6 +359,7 @@ export function AdminControlCenter() {
   const { data: salesReps = [] } = useSalesRepsQuery();
   const summaryQuery = useAdminDashboardSummaryQuery(filters);
   const summary = summaryQuery.data;
+  const activeDatePreset = matchingDatePreset(filters);
 
   useEffect(() => {
     const next = dashboardSearchParams(filters, searchParams.toString());
@@ -396,11 +381,9 @@ export function AdminControlCenter() {
     { id: 'cashCollected' as const, label: 'Cash Collected' },
   ], []);
 
-  function applyPreset(days: number) {
-    const end = new Date();
-    const start = new Date();
-    start.setDate(end.getDate() - (days - 1));
-    setFilters((current) => ({ ...current, startDate: formatDate(start), endDate: formatDate(end) }));
+  function applyPreset(preset: DateRangePresetId) {
+    const range = getDateRangeForPreset(preset);
+    setFilters((current) => ({ ...current, ...range }));
   }
 
   function updateFilter(key: keyof AdminDashboardFilters, value: string) {
@@ -463,8 +446,8 @@ export function AdminControlCenter() {
               <h2 className="mt-1 text-lg font-semibold text-slate-900">Selected period activity</h2>
             </div>
             <div className="flex max-w-full gap-2 overflow-x-auto">
-              {datePresets.map((preset) => (
-                <button key={preset.label} type="button" onClick={() => applyPreset(preset.days)} className="shrink-0 rounded-3xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-white">
+              {DATE_RANGE_PRESETS.map((preset) => (
+                <button key={preset.id} type="button" aria-pressed={activeDatePreset === preset.id} onClick={() => applyPreset(preset.id)} className={`shrink-0 rounded-3xl border px-3 py-2 text-sm font-semibold ${activeDatePreset === preset.id ? 'border-sidrah-600 bg-sidrah-600 text-white' : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-white'}`}>
                   {preset.label}
                 </button>
               ))}
