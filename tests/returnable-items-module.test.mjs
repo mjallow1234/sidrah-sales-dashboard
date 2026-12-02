@@ -8,7 +8,7 @@ import { calculateHistoricalPostingMicros, signedBalanceDeltaMicros } from '../s
 
 const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const migration = read('db/migrations/0049_create_returnable_items_module.sql');
-const migration50 = read('db/migrations/0050_returnable_cutovers_and_legacy_integrity.sql');
+const migration50 = read('db/migrations/0050_returnable_cutovers_and_legacy_integrity.sql').replace(/\r\n/g, '\n');
 const ledger = read('src/services/returnableItemsService.ts');
 const visit = read('src/services/visitService.ts');
 const supply = read('src/services/supplyService.ts');
@@ -310,6 +310,15 @@ test('reconciliation is fingerprinted, exception-aware, source-linked, and singl
   assert.match(ledger, /source_cutoff_at = \?/);
   assert.ok(ledger.indexOf('lockReturnableSourceGate(connection, true)') < ledger.indexOf("SELECT * FROM returnable_reconciliation_batches WHERE batch_id = ? FOR UPDATE"));
   assert.ok(ledger.indexOf('for (const row of accountVendors) await lockAccount') < ledger.indexOf('previewReturnableReconciliation(String(batch.scheme_id)'));
+});
+
+test('Returnables shared row locks use MariaDB-compatible syntax without weakening lock semantics', () => {
+  assert.doesNotMatch(ledger, /\bFOR SHARE\b/i);
+  assert.equal((ledger.match(/\bLOCK IN SHARE MODE\b/gi) ?? []).length, 5);
+  assert.match(ledger, /returnable_source_gate WHERE gate_id = 1 \$\{exclusive \? 'FOR UPDATE' : 'LOCK IN SHARE MODE'\}/);
+  assert.match(ledger, /returnable_accounting_cutovers WHERE scheme_id = \? LIMIT 1 LOCK IN SHARE MODE/);
+  assert.match(ledger, /returnable_schemes WHERE scheme_id = \? LOCK IN SHARE MODE/);
+  assert.match(ledger, /returnable_scheme_versions WHERE scheme_version_id = \? AND scheme_id = \? LOCK IN SHARE MODE/);
 });
 
 test('legacy source attribution is globally unique and reports existing assignment conflicts', () => {

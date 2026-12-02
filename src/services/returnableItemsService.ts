@@ -73,7 +73,7 @@ async function sourceEvent(connection: PoolConnection, input: { key: string; typ
 }
 export async function lockReturnableSourceGate(connection: PoolConnection, exclusive = false): Promise<void> {
   const [rows] = await connection.execute<any[]>(
-    `SELECT gate_id FROM returnable_source_gate WHERE gate_id = 1 ${exclusive ? 'FOR UPDATE' : 'FOR SHARE'}`,
+    `SELECT gate_id FROM returnable_source_gate WHERE gate_id = 1 ${exclusive ? 'FOR UPDATE' : 'LOCK IN SHARE MODE'}`,
   );
   if (!rows[0]) throw new ReturnableItemsError(500, 'Returnable source gate is not initialized. Apply the approved schema migration before enabling the module.');
 }
@@ -334,7 +334,7 @@ export async function recordDeliveryRequestReceipts(connection: PoolConnection, 
     return { schemeId, raw: entry.quantity_received };
   }).sort((a, b) => a.schemeId.localeCompare(b.schemeId));
   if (new Set(rawEntries.map((item) => item.schemeId)).size !== rawEntries.length) throw new ReturnableItemsError(400, 'A scheme may be submitted only once per Delivery Request.');
-  const [legacyConfig] = await connection.execute<any[]>('SELECT scheme_id FROM returnable_legacy_scheme_config WHERE config_id = 1 FOR SHARE');
+  const [legacyConfig] = await connection.execute<any[]>('SELECT scheme_id FROM returnable_legacy_scheme_config WHERE config_id = 1 LOCK IN SHARE MODE');
   const legacySchemeId = legacyConfig[0]?.scheme_id ? String(legacyConfig[0].scheme_id) : null;
   if (legacySchemeId && !rawEntries.some((entry) => entry.schemeId === legacySchemeId)) {
     throw new ReturnableItemsError(400, 'The configured legacy-compatible scheme must be included in Delivery Request completion.');
@@ -874,11 +874,11 @@ export async function createReconciliationPreview(schemeId: string, versionId: s
   const batchId = id('RRB');
   return transaction(async (connection) => {
     await lockReturnableSourceGate(connection);
-    const [cutovers] = await connection.execute<any[]>('SELECT scheme_id FROM returnable_accounting_cutovers WHERE scheme_id = ? LIMIT 1 FOR SHARE', [schemeId]);
+    const [cutovers] = await connection.execute<any[]>('SELECT scheme_id FROM returnable_accounting_cutovers WHERE scheme_id = ? LIMIT 1 LOCK IN SHARE MODE', [schemeId]);
     if (cutovers.length) throw new ReturnableItemsError(409, 'Historical reconciliation is already closed for this scheme.');
-    const [schemeRows] = await connection.execute<any[]>('SELECT scheme_id FROM returnable_schemes WHERE scheme_id = ? FOR SHARE', [schemeId]);
+    const [schemeRows] = await connection.execute<any[]>('SELECT scheme_id FROM returnable_schemes WHERE scheme_id = ? LOCK IN SHARE MODE', [schemeId]);
     if (!schemeRows[0]) throw new ReturnableItemsError(404, 'Scheme was not found.');
-    const [versionRows] = await connection.execute<any[]>('SELECT scheme_version_id FROM returnable_scheme_versions WHERE scheme_version_id = ? AND scheme_id = ? FOR SHARE', [versionId, schemeId]);
+    const [versionRows] = await connection.execute<any[]>('SELECT scheme_version_id FROM returnable_scheme_versions WHERE scheme_version_id = ? AND scheme_id = ? LOCK IN SHARE MODE', [versionId, schemeId]);
     if (!versionRows[0]) throw new ReturnableItemsError(404, 'Scheme version was not found.');
     const preview = await previewReturnableReconciliation(schemeId, versionId, includeLegacyReturns, connection);
     const fingerprint = createHash('sha256').update(JSON.stringify(preview.items)).digest('hex');
