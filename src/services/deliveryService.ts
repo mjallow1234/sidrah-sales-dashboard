@@ -7,6 +7,7 @@ import { ProductRepository } from '@/repositories/ProductRepository';
 import { AppUserRepository } from '@/repositories/AppUserRepository';
 import { NotFoundError } from '@/repositories/errors';
 import { AgentAccountabilityRepository, type AccountabilityLine } from '@/repositories/AgentAccountabilityRepository';
+import { lockReturnableSourceGate, recordDeliveryRequestReceipts, type ReturnableReceiptInput } from '@/services/returnableItemsService';
 import { VendorAccountabilityAssignmentRepository } from '@/repositories/VendorAccountabilityAssignmentRepository';
 import { formatLocalDateInput, isValidDateOnly } from '@/lib/dateOnly';
 
@@ -264,12 +265,20 @@ export async function claimDelivery(deliveryId: string, deliveryUserId: string, 
   }
 }
 
-export async function markDeliveryDelivered(deliveryId: string, deliveryUserId: string, comment?: unknown, emptyGallonsReceived?: unknown): Promise<DeliveryRecord> {
+export async function markDeliveryDelivered(deliveryId: string, deliveryUserId: string, comment?: unknown, emptyGallonsReceived?: unknown, returnableReceipts?: unknown): Promise<DeliveryRecord> {
   const normalizedComment = normalizeComment(comment);
   const quantity = validateEmptyGallons(emptyGallonsReceived);
+  if (returnableReceipts !== undefined && !Array.isArray(returnableReceipts)) throw new HttpError(400, 'returnable_receipts must be an array.');
+  const receipts = returnableReceipts as ReturnableReceiptInput[] | undefined;
   try {
     return await transaction(async (connection) => {
-      const result = await new DeliveryRepository(connection).deliver(deliveryId, deliveryUserId, deliveryUserId, buildId('DA'), normalizedComment, quantity, buildId('EGR'));
+      await lockReturnableSourceGate(connection);
+      const result = await new DeliveryRepository(connection).deliver(deliveryId, deliveryUserId, deliveryUserId, buildId('DA'), normalizedComment, receipts === undefined ? quantity : 0, buildId('EGR'), async (current) => {
+        if (receipts !== undefined && receipts.length > 0) {
+          if (!current.vendor_id) throw new HttpError(409, 'This Delivery Request has no direct vendor reference and cannot record returnable quantities.');
+          await recordDeliveryRequestReceipts(connection, { deliveryId, vendorId: String(current.vendor_id), actorUserId: deliveryUserId, receipts, occurredAt: new Date().toISOString().slice(0, 19).replace('T', ' ') });
+        }
+      }, receipts === undefined || receipts.length === 0);
       await new AgentAccountabilityRepository(connection).activateDelivery(deliveryId, deliveryUserId, new Date().toISOString().slice(0, 19).replace('T', ' '));
       return result;
     });
@@ -284,12 +293,20 @@ export async function markDeliveryDelivered(deliveryId: string, deliveryUserId: 
   }
 }
 
-export async function completeDeliveryAsAdmin(deliveryId: string, actingUserId: string, comment?: unknown, emptyGallonsReceived?: unknown): Promise<DeliveryRecord> {
+export async function completeDeliveryAsAdmin(deliveryId: string, actingUserId: string, comment?: unknown, emptyGallonsReceived?: unknown, returnableReceipts?: unknown): Promise<DeliveryRecord> {
   const normalizedComment = normalizeComment(comment);
   const quantity = validateEmptyGallons(emptyGallonsReceived);
+  if (returnableReceipts !== undefined && !Array.isArray(returnableReceipts)) throw new HttpError(400, 'returnable_receipts must be an array.');
+  const receipts = returnableReceipts as ReturnableReceiptInput[] | undefined;
   try {
     return await transaction(async (connection) => {
-      const result = await new DeliveryRepository(connection).completeAsAdmin(deliveryId, actingUserId, buildId('DA'), normalizedComment, quantity, buildId('EGR'));
+      await lockReturnableSourceGate(connection);
+      const result = await new DeliveryRepository(connection).completeAsAdmin(deliveryId, actingUserId, buildId('DA'), normalizedComment, receipts === undefined ? quantity : 0, buildId('EGR'), async (current) => {
+        if (receipts !== undefined && receipts.length > 0) {
+          if (!current.vendor_id) throw new HttpError(409, 'This Delivery Request has no direct vendor reference and cannot record returnable quantities.');
+          await recordDeliveryRequestReceipts(connection, { deliveryId, vendorId: String(current.vendor_id), actorUserId: actingUserId, receipts, occurredAt: new Date().toISOString().slice(0, 19).replace('T', ' ') });
+        }
+      }, receipts === undefined || receipts.length === 0);
       await new AgentAccountabilityRepository(connection).activateDelivery(deliveryId, actingUserId, new Date().toISOString().slice(0, 19).replace('T', ' '));
       return result;
     });

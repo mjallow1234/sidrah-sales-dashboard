@@ -119,6 +119,14 @@ const navSections = [
     ],
   },
   {
+    title: 'Returnable Items',
+    links: [
+      { label: 'Vendor balances', href: '/returnables', icon: ArrowRightLeft },
+      { label: 'Tracking schemes', href: '/returnables/schemes', icon: ClipboardList },
+      { label: 'Historical reconciliation', href: '/returnables/reconciliation', icon: ClipboardList },
+    ],
+  },
+  {
     title: 'Reports',
     links: [
       { label: 'Reports', href: '/reports', icon: BarChart3 },

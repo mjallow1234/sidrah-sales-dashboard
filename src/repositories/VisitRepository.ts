@@ -203,6 +203,9 @@ export class VisitRepository extends BaseRepository {
 
   public async update(visitId: string, updates: UpdateVisitPayload): Promise<VisitLogRecord> {
     assertVisitSnapshotFieldsUnchanged(updates as unknown as Record<string, unknown>);
+    if (updates.stock_added !== undefined) {
+      throw new Error('stock_added changes require an audited returnable accounting correction and cannot be applied through VisitRepository.update().');
+    }
     const parts: string[] = [];
     const params: unknown[] = [];
 

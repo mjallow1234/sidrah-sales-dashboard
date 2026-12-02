@@ -11,6 +11,7 @@ import { VisitRepository, type VisitLogRecord } from '@/repositories/VisitReposi
 import { ConflictError, NotFoundError, ServiceError, ValidationError } from './errors';
 import { multiplyDecimalByInteger } from '@/lib/reporting/financialDecimal.mjs';
 import { nonNegativeInteger } from '@/lib/visitSupplyInput.mjs';
+import { lockReturnableSourceGate, recordVisitObligations } from '@/services/returnableItemsService';
 
 export interface CreateSupplyPayload {
   vendor_id: string;
@@ -250,12 +251,15 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
   const clientTransactionId = validateClientTransactionId(payload.client_transaction_id);
   const actor = payload.actor_user_id ? String(payload.actor_user_id) : undefined;
   const transactionId = generateId('T');
-  const now = formatSqlDateTime(new Date());
-  const nowDate = new Date().toISOString().slice(0, 10);
+  let now = formatSqlDateTime(new Date());
+  let nowDate = new Date().toISOString().slice(0, 10);
   const journalPayload = { ...payload, client_transaction_id: clientTransactionId };
 
   try {
     return await executeWithRetry(() => transaction(async (connection) => {
+      await lockReturnableSourceGate(connection);
+      now = formatSqlDateTime(new Date());
+      nowDate = now.slice(0, 10);
       const journalRepo = new TransactionJournalRepository(connection);
       const inventoryRepo = new InventoryRepository(connection);
       const vendorInventoryRepo = new VendorInventoryRepository(connection);
@@ -381,8 +385,9 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
       }
       await journal('balance_update', 'success');
 
+      const supplyVisitId = generateId('VL');
       const supplyLog = await visitRepo.create({
-        visit_id: generateId('VL'),
+        visit_id: supplyVisitId,
         timestamp: now,
         date,
         vendor_id: vendorId,
@@ -403,6 +408,14 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
         last_updated: now,
         created_by: payload.actor_user_id,
         updated_by: payload.actor_user_id,
+      });
+      await recordVisitObligations(connection, {
+        visitId: supplyVisitId,
+        vendorId,
+        productId,
+        quantity,
+        occurredAt: now,
+        actorUserId: payload.actor_user_id ?? null,
       });
       await idempotencyRepo.markCompleted(clientTransactionId, supplyLog.visit_id, now);
       await journal('visit_append', 'success');

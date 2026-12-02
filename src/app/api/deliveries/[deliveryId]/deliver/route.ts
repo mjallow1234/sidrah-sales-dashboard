@@ -20,9 +20,15 @@ export async function POST(request: NextRequest) {
   try {
     const deliveryId = getDeliveryId(request);
     const payload = await request.json().catch(() => ({}));
+    const hasReturnableReceipts = Object.prototype.hasOwnProperty.call(payload ?? {}, 'returnable_receipts');
+    if (hasReturnableReceipts) {
+      const permission = await requirePermission(request, 'returnables.returns.record');
+      if (permission instanceof Response) return permission;
+      if (permission.userId !== session.userId) return forbiddenResponse();
+    }
     const result = isAdminOrSupervisorRole(session.role)
-      ? await completeDeliveryAsAdmin(deliveryId, session.userId ?? '', payload?.comment, payload?.empty_gallons_received)
-      : await markDeliveryDelivered(deliveryId, session.userId ?? '', payload?.comment, payload?.empty_gallons_received);
+      ? await completeDeliveryAsAdmin(deliveryId, session.userId ?? '', payload?.comment, payload?.empty_gallons_received, payload?.returnable_receipts)
+      : await markDeliveryDelivered(deliveryId, session.userId ?? '', payload?.comment, payload?.empty_gallons_received, payload?.returnable_receipts);
     return Response.json({ status: 'success', data: result });
   } catch (error: unknown) {
     if (error instanceof Error && 'status' in error) {

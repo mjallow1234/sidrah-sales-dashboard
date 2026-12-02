@@ -11,6 +11,7 @@ import { AgentAccountabilityRepository } from '@/repositories/AgentAccountabilit
 import { isAgentRole } from '@/lib/authorization';
 import { multiplyDecimalByInteger } from '@/lib/reporting/financialDecimal.mjs';
 import { nonNegativeInteger, nonNegativeMoney, requiredText } from '@/lib/visitSupplyInput.mjs';
+import { lockReturnableSourceGate, recordVisitObligations } from '@/services/returnableItemsService';
 
 export interface CreateVisitPayload {
   vendor_id: string;
@@ -152,15 +153,15 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
   const longitude = payload.longitude ?? null;
   const actor = payload.actor_role ? String(payload.actor_role) : undefined;
 
-  const now = new Date();
-  const nowDate = getDateString(now);
+  let now = new Date();
+  let nowDate = getDateString(now);
   const cashCollectionDate = cashCollected > 0
     ? validateDateOnly(payload.cash_collection_date ?? nowDate, 'cash_collection_date')
     : null;
   if (cashCollectionDate && isAgentRole(payload.actor_role) && cashCollectionDate < getUtcDateOffset(now, -1)) {
     throw new HttpError(400, 'Agents may only record cash collected today or yesterday.');
   }
-  const nowDateTime = getDateTimeString(now);
+  let nowDateTime = getDateTimeString(now);
   const transactionId = generateId('T');
   const journalPayload = {
     ...payload,
@@ -201,6 +202,10 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
 
   try {
     return await transaction(async (connection) => {
+    await lockReturnableSourceGate(connection);
+    now = new Date();
+    nowDate = getDateString(now);
+    nowDateTime = getDateTimeString(now);
     const inventoryRepo = new InventoryRepository(connection);
     const vendorInventoryRepo = new VendorInventoryRepository(connection);
     const vendorBalanceRepo = new VendorBalanceRepository(connection);
@@ -529,6 +534,14 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       created_by: payload.actor_user_id,
       updated_by: payload.actor_user_id,
     }) as unknown as Record<string, unknown>;
+    await recordVisitObligations(connection, {
+      visitId,
+      vendorId,
+      productId,
+      quantity: stockAdded,
+      occurredAt: nowDateTime,
+      actorUserId: payload.actor_user_id ?? null,
+    });
     if (cashCollected > 0 && payload.actor_user_id && isAgentRole(payload.actor_role)) {
       await new AgentAccountabilityRepository(connection).createVisitCollection({
         operation_id: `AAC_VISIT_${visitId}`,

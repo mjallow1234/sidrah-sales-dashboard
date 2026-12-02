@@ -50,7 +50,8 @@ export async function middleware(request: NextRequest) {
   }
 
   const isDeliveryPaymentOptionsApi = pathname === '/api/delivery-payment-options' || pathname.startsWith('/api/delivery-payment-options/');
-  if (isApiRequest && session.role === 'delivery' && !pathname.startsWith('/api/deliveries') && !isDeliveryPaymentOptionsApi && !isOwnPermissionApi) {
+  const isReturnablesApi = pathname === '/api/returnables' || pathname.startsWith('/api/returnables/');
+  if (isApiRequest && session.role === 'delivery' && !pathname.startsWith('/api/deliveries') && !isDeliveryPaymentOptionsApi && !isReturnablesApi && !isOwnPermissionApi) {
     return NextResponse.json({ status: 'error', message: 'Forbidden.' }, { status: 403 });
   }
 
@@ -105,6 +106,7 @@ export const config = {
     '/outlets/:path*',
     '/accountability/:path*',
     '/forms/:path*',
+    '/returnables/:path*',
     '/api/:path*',
   ],
 };

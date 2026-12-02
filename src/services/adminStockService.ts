@@ -9,6 +9,7 @@ import { AdminStockMovementRepository } from '@/repositories/AdminStockMovementR
 import { TransactionJournalRepository } from '@/repositories/TransactionJournalRepository';
 import { isAgentRole } from '@/lib/authorization';
 import { ConflictError, NotFoundError, ServiceError, ValidationError } from './errors';
+import { lockReturnableSourceGate, lockVisitReversalAccounts, recordVisitReversal } from '@/services/returnableItemsService';
 
 function generateId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -160,7 +161,7 @@ export async function reverseVisit(payload: ReverseVisitPayload, actor: ReverseV
   const reason = validateString(payload.reason, 'reason', true)!;
   const operationId = validateString(payload.operation_id, 'operation_id') ?? `REV_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
   const transactionId = generateId('T');
-  const now = formatDateTime(new Date());
+  let now = formatDateTime(new Date());
 
   const existingVisitRow = await getPool().query<any[]>(
     'SELECT * FROM visit_logs WHERE reversal_operation_id = ? LIMIT 1',
@@ -180,6 +181,9 @@ export async function reverseVisit(payload: ReverseVisitPayload, actor: ReverseV
   }
 
   return transaction(async (connection) => {
+    await lockReturnableSourceGate(connection);
+    now = formatDateTime(new Date());
+    await lockVisitReversalAccounts(connection, visitId);
     const visitRepo = new VisitRepository(connection);
     const inventoryRepo = new InventoryRepository(connection);
     const vendorInventoryRepo = new VendorInventoryRepository(connection);
@@ -302,6 +306,7 @@ export async function reverseVisit(payload: ReverseVisitPayload, actor: ReverseV
        WHERE visit_id = ?`,
       [now, actor.userId, reason, operationId, visitId]
     );
+    await recordVisitReversal(connection, { visitId, actorUserId: actor.userId, reason, occurredAt: now });
 
     if (suppliedQuantity > 0) {
       const adminStockRepo = new AdminStockMovementRepository(connection);

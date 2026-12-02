@@ -39,13 +39,11 @@ test('delivery completion payload is protected by the existing permission and ow
   assert.match(repository, /current\.claimed_by.*claimedBy/);
 });
 
-test('the completion UI accepts returns from previous deliveries independently of current items', () => {
-  assert.match(ui, /Empty gallons received/);
-  assert.match(ui, /Include empty gallons received from previous deliveries/);
-  assert.match(ui, /type="number"/);
-  assert.match(ui, /min="0"/);
-  assert.match(ui, /step="1"/);
-  assert.match(ui, /emptyGallonsReceived/);
+test('the completion UI records configured returnable schemes independently of current delivery items', () => {
+  assert.match(ui, /Returnable items received/);
+  assert.match(ui, /returnableReceipts:/);
+  assert.match(ui, /Current outstanding:/);
+  assert.match(ui, /quantity_precision/);
   assert.doesNotMatch(ui, /delivery\.items.*emptyGallons/);
 });
 

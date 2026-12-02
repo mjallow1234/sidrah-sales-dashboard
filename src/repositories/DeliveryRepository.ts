@@ -511,14 +511,17 @@ export class DeliveryRepository extends BaseRepository {
     return this.findById(deliveryId);
   }
 
-  public async deliver(deliveryId: string, claimedBy: string, updatedBy: string, activityId: string, comment?: string, emptyGallonsReceived = 0, returnId?: string): Promise<DeliveryRecord> {
+  public async deliver(deliveryId: string, claimedBy: string, updatedBy: string, activityId: string, comment?: string, emptyGallonsReceived = 0, returnId?: string, beforeComplete?: (current: any) => Promise<void>, recordLegacyReturn = true): Promise<DeliveryRecord> {
     const current = await this.lockDelivery(deliveryId);
     if (String(current.status) !== 'ongoing' || String(current.claimed_by) !== claimedBy) throw new Error('Delivery cannot be marked as delivered by this user.');
-    await (this.db.execute as any)(
-      `INSERT INTO delivery_empty_gallon_returns (return_id, delivery_id, quantity_received, recorded_by)
-       VALUES (:return_id, :delivery_id, :quantity_received, :recorded_by)`,
-      { return_id: returnId, delivery_id: deliveryId, quantity_received: emptyGallonsReceived, recorded_by: updatedBy },
-    );
+    if (beforeComplete) await beforeComplete(current);
+    if (recordLegacyReturn) {
+      await (this.db.execute as any)(
+        `INSERT INTO delivery_empty_gallon_returns (return_id, delivery_id, quantity_received, recorded_by)
+         VALUES (:return_id, :delivery_id, :quantity_received, :recorded_by)`,
+        { return_id: returnId, delivery_id: deliveryId, quantity_received: emptyGallonsReceived, recorded_by: updatedBy },
+      );
+    }
     const [result] = await (this.db.execute as any)(
       `UPDATE deliveries SET status = 'delivered', delivered_at = NOW(), updated_by = :updated_by, last_updated = NOW()
        WHERE delivery_id = :delivery_id AND status = 'ongoing' AND claimed_by = :claimed_by`,
@@ -547,14 +550,17 @@ export class DeliveryRepository extends BaseRepository {
     return this.findById(deliveryId);
   }
 
-  public async completeAsAdmin(deliveryId: string, updatedBy: string, activityId: string, comment?: string, emptyGallonsReceived = 0, returnId?: string): Promise<DeliveryRecord> {
+  public async completeAsAdmin(deliveryId: string, updatedBy: string, activityId: string, comment?: string, emptyGallonsReceived = 0, returnId?: string, beforeComplete?: (current: any) => Promise<void>, recordLegacyReturn = true): Promise<DeliveryRecord> {
     const current = await this.lockDelivery(deliveryId);
     if (!['pending', 'ongoing'].includes(String(current.status))) throw new Error('Delivery cannot be marked as delivered in its current status.');
-    await (this.db.execute as any)(
-      `INSERT INTO delivery_empty_gallon_returns (return_id, delivery_id, quantity_received, recorded_by)
-       VALUES (:return_id, :delivery_id, :quantity_received, :recorded_by)`,
-      { return_id: returnId, delivery_id: deliveryId, quantity_received: emptyGallonsReceived, recorded_by: updatedBy },
-    );
+    if (beforeComplete) await beforeComplete(current);
+    if (recordLegacyReturn) {
+      await (this.db.execute as any)(
+        `INSERT INTO delivery_empty_gallon_returns (return_id, delivery_id, quantity_received, recorded_by)
+         VALUES (:return_id, :delivery_id, :quantity_received, :recorded_by)`,
+        { return_id: returnId, delivery_id: deliveryId, quantity_received: emptyGallonsReceived, recorded_by: updatedBy },
+      );
+    }
     const [result] = await (this.db.execute as any)(
       `UPDATE deliveries SET status = 'delivered', delivered_at = NOW(), updated_by = :updated_by, last_updated = NOW()
        WHERE delivery_id = :delivery_id AND status IN ('pending', 'ongoing')`,

@@ -16,6 +16,8 @@ import {
   useProductsQuery,
   useUpdateDeliveryDateMutation,
   useUpdateDeliveryDetailsMutation,
+  useReturnableSchemesQuery,
+  useReturnableAccountsQuery,
 } from '@/lib/hooks/queries';
 import { useCorrectDeliveryPaymentMutation, useDeliveryPaymentOptionsQuery, useDeliveryPaymentsQuery, useRecordDeliveryPaymentMutation } from '@/lib/hooks/deliveryPaymentQueries';
 import { canRecordDeliveryPayment, isAdminRole } from '@/lib/authorization';
@@ -70,6 +72,7 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
   const isDeliveryUser = currentRole === 'delivery';
   const isAdminOrSupervisor = currentRole === 'admin' || currentRole === 'super_admin' || currentRole === 'supervisor';
   const deliverPermission = useEffectivePermissionQuery('deliveries.deliver', Boolean(currentRole));
+  const returnablePermission = useEffectivePermissionQuery('returnables.returns.record', Boolean(currentRole));
   const paymentOptionsQuery = useDeliveryPaymentOptionsQuery(false, Boolean(currentRole));
   const paymentsQuery = useDeliveryPaymentsQuery(deliveryId, Boolean(currentRole));
 
@@ -82,12 +85,20 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
   const canCancel = isAdminOrSupervisor && isActionable;
   const canAddItems = (currentRole === 'agent' || isAdminOrSupervisor) && isActionable;
   const canRecordPayment = canRecordDeliveryPayment(currentRole);
+  const canUseReturnableWorkflow = returnablePermission.data === true;
+  const returnableSchemesQuery = useReturnableSchemesQuery(false, canUseReturnableWorkflow && canMarkDelivered);
+  const returnableSchemes = (returnableSchemesQuery.data ?? []).filter((scheme) => scheme.current_version);
+  const returnableBalancesQuery = useReturnableAccountsQuery(
+    { search: delivery?.vendor_id ?? undefined, page: 1, pageSize: 100 },
+    canUseReturnableWorkflow && canMarkDelivered && Boolean(delivery?.vendor_id),
+  );
+  const returnableBalances = returnableBalancesQuery.data?.items ?? [];
 
   const { data: deliveryUsers = [] } = useDeliveryUsersQuery(canReassign);
   const [reassignTarget, setReassignTarget] = useState('');
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
   const [actionComment, setActionComment] = useState('');
-  const [emptyGallonsReceived, setEmptyGallonsReceived] = useState('0');
+  const [returnableQuantities, setReturnableQuantities] = useState<Record<string, string>>({});
   const [standaloneComment, setStandaloneComment] = useState('');
   const [showCommentForm, setShowCommentForm] = useState(false);
   const [showItemsForm, setShowItemsForm] = useState(false);
@@ -108,6 +119,15 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
     }
   }, [delivery]);
 
+  useEffect(() => {
+    if (!returnableSchemes.length) return;
+    setReturnableQuantities((current) => {
+      const next = { ...current };
+      for (const scheme of returnableSchemes) if (next[scheme.scheme_id] === undefined) next[scheme.scheme_id] = '0';
+      return next;
+    });
+  }, [returnableSchemes]);
+
   const assignedToLabel = useMemo(() => {
     if (!delivery?.claimed_by) {
       return 'Unassigned';
@@ -116,8 +136,13 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
   }, [delivery]);
 
   const canAddComment = currentRole === 'agent' || currentRole === 'admin' || currentRole === 'super_admin' || currentRole === 'supervisor' || (currentRole === 'delivery' && (delivery?.status === 'pending' || delivery?.claimed_by === currentUserId));
-  const parsedEmptyGallons = Number(emptyGallonsReceived);
-  const validEmptyGallons = Number.isInteger(parsedEmptyGallons) && parsedEmptyGallons >= 0;
+  const validReturnableQuantities = returnableSchemes.every((scheme) => {
+    const raw = returnableQuantities[scheme.scheme_id] ?? '0';
+    const numeric = Number(raw);
+    const precision = scheme.current_version?.quantity_precision ?? 0;
+    const decimals = raw.includes('.') ? raw.split('.')[1].length : 0;
+    return raw.trim() !== '' && Number.isFinite(numeric) && numeric >= 0 && decimals <= precision;
+  });
 
   if (isLoading) {
     return <div className="rounded-3xl border border-slate-200 bg-white p-6 text-slate-600">Loading delivery details…</div>;
@@ -128,8 +153,12 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
   }
 
   const handleDeliver = () => {
-    if (!validEmptyGallons) return;
-    deliverMutation.mutate({ deliveryId: delivery.delivery_id, comment: actionComment, emptyGallonsReceived: parsedEmptyGallons });
+    if (canUseReturnableWorkflow && (!validReturnableQuantities || returnableSchemesQuery.isLoading || returnableSchemesQuery.isError || (Boolean(delivery.vendor_id) && (returnableBalancesQuery.isLoading || returnableBalancesQuery.isError)))) return;
+    deliverMutation.mutate({
+      deliveryId: delivery.delivery_id,
+      comment: actionComment,
+      ...(canUseReturnableWorkflow ? { returnableReceipts: delivery.vendor_id ? returnableSchemes.map((scheme) => ({ scheme_id: scheme.scheme_id, quantity_received: returnableQuantities[scheme.scheme_id] ?? '0' })) : [] } : {}),
+    });
   };
 
   const handleReassign = () => {
@@ -400,11 +429,31 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
       {isActionable && (canClaim || canMarkDelivered || canReassign || canCancel) ? (
         <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-soft">
           {canMarkDelivered ? (
-            <label htmlFor="empty-gallons-received" className="block text-sm font-semibold text-slate-900">
-              Empty gallons received
-              <input id="empty-gallons-received" type="number" min="0" step="1" inputMode="numeric" value={emptyGallonsReceived} onChange={(event) => setEmptyGallonsReceived(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-normal outline-none focus:ring-2 focus:ring-sidrah-500 sm:max-w-xs" />
-              <span className="mt-1 block text-xs font-normal text-slate-500">Include empty gallons received from previous deliveries. Enter 0 if none.</span>
-            </label>
+            canUseReturnableWorkflow ? (
+              <div className="mb-5 space-y-4">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Returnable items received</p>
+                  <p className="mt-1 text-xs text-slate-500">Record actual quantities received. Returns are applied to outstanding balances when this delivery is completed.</p>
+                </div>
+                {!delivery.vendor_id ? <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">This request has no direct vendor link, so returnable quantities cannot be attributed automatically.</p> : null}
+                {returnableSchemesQuery.isLoading ? <p className="text-sm text-slate-500">Loading active tracking schemes…</p> : null}
+                {returnableSchemesQuery.isError ? <p role="alert" className="text-sm text-rose-700">Unable to load tracking schemes. Retry before completing this request.</p> : null}
+                {delivery.vendor_id && returnableBalancesQuery.isLoading ? <p className="text-sm text-slate-500">Loading the vendor’s current returnable balances…</p> : null}
+                {delivery.vendor_id && returnableBalancesQuery.isError ? <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl bg-rose-50 p-3 text-sm text-rose-800"><span>Unable to verify current returnable balances. Retry before completing this request.</span><button type="button" className="underline" onClick={() => returnableBalancesQuery.refetch()}>Retry</button></div> : null}
+                {delivery.vendor_id && returnableSchemes.map((scheme) => {
+                  const precision = scheme.current_version?.quantity_precision ?? 0;
+                  const step = precision ? `0.${'0'.repeat(precision - 1)}1` : '1';
+                  return (
+                    <label key={scheme.scheme_id} htmlFor={`returnable-${scheme.scheme_id}`} className="block text-sm font-medium text-slate-800">
+                      {scheme.current_version?.returned_item_name} ({scheme.current_version?.returned_quantity_unit})
+                      <span className="mt-1 block text-xs font-normal text-slate-600">Current outstanding: {returnableBalances.find((account) => account.scheme_id === scheme.scheme_id)?.current_balance ?? '0'} {scheme.current_version?.returned_quantity_unit}</span>
+                      <input id={`returnable-${scheme.scheme_id}`} type="number" min="0" step={step} inputMode="decimal" value={returnableQuantities[scheme.scheme_id] ?? '0'} onChange={(event) => setReturnableQuantities((current) => ({ ...current, [scheme.scheme_id]: event.target.value }))} className="mt-2 block w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 font-normal outline-none focus:ring-2 focus:ring-sidrah-500 sm:max-w-xs" />
+                    </label>
+                  );
+                })}
+                {!returnableSchemesQuery.isLoading && !returnableSchemesQuery.isError && returnableSchemes.length === 0 ? <p className="text-sm text-slate-500">No active tracking schemes currently apply.</p> : null}
+              </div>
+            ) : null
           ) : null}
           <label htmlFor="delivery-action-comment" className="text-sm font-semibold text-slate-900">Activity comment <span className="font-normal text-slate-500">(optional)</span></label>
           <textarea id="delivery-action-comment" value={actionComment} onChange={(event) => setActionComment(event.target.value)} maxLength={2000} rows={3} className="mt-3 w-full rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-sidrah-500" placeholder="Add context for this action" />
@@ -418,7 +467,7 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
           </Button>
         ) : null}
         {canMarkDelivered ? (
-          <Button type="button" onClick={handleDeliver} disabled={deliverMutation.isPending || !validEmptyGallons}>
+          <Button type="button" onClick={handleDeliver} disabled={deliverMutation.isPending || (canUseReturnableWorkflow && (!validReturnableQuantities || returnableSchemesQuery.isLoading || returnableSchemesQuery.isError || (Boolean(delivery.vendor_id) && (returnableBalancesQuery.isLoading || returnableBalancesQuery.isError))))}>
             {deliverMutation.isPending ? 'Marking…' : 'Mark as Delivered'}
           </Button>
         ) : null}
