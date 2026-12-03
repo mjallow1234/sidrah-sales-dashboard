@@ -4,6 +4,22 @@ export interface ReturnableScheme {
   current_version: null | { scheme_version_id: string; version_number: number; scheme_name: string; description?: string | null; issued_item_name: string; returned_item_name: string; issued_quantity_unit: string; returned_quantity_unit: string; quantity_precision: number; rules: Array<{ product_id: string; product_name: string; sku: string; obligation_numerator: string; product_quantity_denominator: string }> };
 }
 export interface ReturnableAccount { vendor_id: string; secondary_vendor_id?: string | null; vendor_name: string; location: string; scheme_id: string; scheme_name: string; returned_item_name: string; returned_quantity_unit: string; quantity_precision?: number; current_balance: string | number; updated_at?: string | null; }
+export interface ReturnableManagementOverview {
+  vendors_with_outstanding: number;
+  schemes: Array<{
+    scheme_id: string;
+    scheme_name: string;
+    returned_item_name: string;
+    returned_quantity_unit: string;
+    quantity_precision: number;
+    issued_quantity: string | null;
+    returned_quantity: string | null;
+    outstanding_quantity: string;
+    vendors_with_outstanding: number;
+    measurement_versions_consistent: boolean;
+    ledger_reconciles: boolean;
+  }>;
+}
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -29,6 +45,10 @@ export async function getReturnableAccounts(params: { search?: string; schemeId?
   if (params.schemeId) q.set('schemeId', params.schemeId);
   q.set('page', String(params.page ?? 1)); q.set('pageSize', String(params.pageSize ?? 25));
   const result = await fetchJson<{ data: { items: ReturnableAccount[]; total: number } }>(`/api/returnables/accounts?${q}`);
+  return result.data;
+}
+export async function getReturnableManagementOverview(): Promise<ReturnableManagementOverview> {
+  const result = await fetchJson<{ data: ReturnableManagementOverview }>('/api/returnables/overview');
   return result.data;
 }
 export async function getReturnableHistory(vendorId: string, schemeId: string, page = 1) {

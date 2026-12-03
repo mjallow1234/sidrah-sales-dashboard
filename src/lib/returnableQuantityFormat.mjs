@@ -17,6 +17,25 @@ export function formatReturnableQuantity(value, precision = 6) {
   return `${sign}${whole}.${fraction}`;
 }
 
+const QUANTITY_SCALE = 1_000_000n;
+function quantityToMicros(value) {
+  const raw = String(value ?? '0').trim();
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!match || (match[3]?.length ?? 0) > 6) throw new RangeError('Returnable quantity must be a decimal with at most six places.');
+  const amount = BigInt(match[2]) * QUANTITY_SCALE + BigInt((match[3] ?? '').padEnd(6, '0') || '0');
+  return match[1] === '-' ? -amount : amount;
+}
+
+/** Sum ledger quantities without losing decimal precision. */
+export function sumReturnableQuantities(values) {
+  const total = values.reduce((sum, value) => sum + quantityToMicros(value), 0n);
+  const sign = total < 0n ? '-' : '';
+  const absolute = total < 0n ? -total : total;
+  const whole = absolute / QUANTITY_SCALE;
+  const fraction = String(absolute % QUANTITY_SCALE).padStart(6, '0');
+  return formatReturnableQuantity(`${sign}${whole}.${fraction}`);
+}
+
 /** Validate a plain decimal string using the scheme's configured scale. */
 export function isReturnableQuantityValid(value, precision = 6, { allowNegative = false, allowZero = true } = {}) {
   const raw = String(value ?? '').trim();

@@ -656,6 +656,9 @@ export async function listReturnableAccounts(input: { admin: boolean; query?: st
   const pageSize = Math.max(1, Math.min(100, Math.floor(Number(input.pageSize) || 25)));
   return new ReturnableItemsRepository(getPool()).listAccounts({ ...input, page, pageSize });
 }
+export async function getReturnableManagementOverview() {
+  return new ReturnableItemsRepository(getPool()).getManagementOverview();
+}
 export async function getReturnableAccountHistory(vendorId: string, schemeId: string, page = 1, pageSize = 50) {
   const repo = new ReturnableItemsRepository(getPool());
   const normalizedPage = Math.max(1, Math.floor(Number(page) || 1));

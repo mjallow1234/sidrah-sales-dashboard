@@ -14,7 +14,7 @@ import { getInventoryRecords, getInventoryByVendor, getVendorInventory, getVendo
 import { getVendorIntelligence } from '@/lib/api/intelligence';
 import { getFactoryInventory, getFactoryMovements, createFactoryMovement, editFactoryMovement, reverseFactoryMovement, getFactoryRevisions } from '@/lib/api/factory';
 import { getFactoryContainerInventory, getFactoryContainerMovements, createFactoryContainerMovement, editFactoryContainerMovement, reverseFactoryContainerMovement, getFactoryContainerRevisions } from '@/lib/api/factoryContainers';
-import { getReturnableAccounts, getReturnableHistory, getReturnableProducts, getReturnableSchemes, getReturnableSchemeVersions, type ReturnableAccount } from '@/lib/api/returnables';
+import { getReturnableAccounts, getReturnableHistory, getReturnableManagementOverview, getReturnableProducts, getReturnableSchemes, getReturnableSchemeVersions, type ReturnableAccount } from '@/lib/api/returnables';
 import { DEFAULT_DASHBOARD_STATS, type AdminActivityRecord, type DashboardStats, type DeliveryActivity, type DeliveryItem, type DeliveryPreparationSummary, type DeliveryRecord, type FactoryContainerInventory, type FactoryContainerMovement, type FactoryInventory, type FactoryStockMovement, type Inventory, type Product, type ReverseVisitResult, type SalesRep, type Transaction, type Vendor, type VendorBalance, type VendorInventory, type VendorIntelligence, type VisitResult } from '@/lib/types';
 import type { SessionVerificationResult } from '@/lib/session';
 
@@ -501,6 +501,15 @@ export function useReturnableAccountsQuery(filters: { search?: string; schemeId?
   return useQuery<{ items: ReturnableAccount[]; total: number }>({
     queryKey: ['returnableAccounts', filters], queryFn: () => getReturnableAccounts(filters),
     staleTime: 15_000, refetchOnWindowFocus: true, enabled,
+  });
+}
+export function useReturnableManagementOverviewQuery(enabled = true) {
+  return useQuery({
+    queryKey: ['returnableManagementOverview'],
+    queryFn: getReturnableManagementOverview,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+    enabled,
   });
 }
 export function useReturnableHistoryQuery(vendorId: string, schemeId: string, page = 1, enabled = true) {

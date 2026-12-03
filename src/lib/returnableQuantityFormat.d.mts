@@ -4,3 +4,4 @@ export function isReturnableQuantityValid(
   precision?: number,
   options?: { allowNegative?: boolean; allowZero?: boolean },
 ): boolean;
+export function sumReturnableQuantities(values: Array<string | number | null | undefined>): string;

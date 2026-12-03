@@ -19,6 +19,20 @@ export interface ReturnableSchemeRule {
   product_quantity_denominator: string | number;
 }
 
+export interface ReturnableManagementOverviewScheme {
+  scheme_id: string;
+  scheme_name: string;
+  returned_item_name: string;
+  returned_quantity_unit: string;
+  quantity_precision: number;
+  issued_quantity: string | null;
+  returned_quantity: string | null;
+  outstanding_quantity: string;
+  vendors_with_outstanding: number;
+  measurement_versions_consistent: boolean;
+  ledger_reconciles: boolean;
+}
+
 export class ReturnableItemsRepository extends BaseRepository {
   constructor(db: PoolConnection | any) {
     super(db);
@@ -114,6 +128,93 @@ export class ReturnableItemsRepository extends BaseRepository {
     );
     const [countRows] = await this.execute<any[]>(`SELECT COUNT(*) AS total ${source} ${clause}`, params);
     return { items: rows, total: Number(countRows[0]?.total ?? 0) };
+  }
+
+  public async getManagementOverview(): Promise<{ vendors_with_outstanding: number; schemes: ReturnableManagementOverviewScheme[] }> {
+    const [rows] = await this.execute<any[]>(
+      `WITH RECURSIVE correction_roots (transaction_id, root_type) AS (
+         SELECT transaction_id, CAST(transaction_type AS CHAR(32))
+         FROM returnable_ledger_transactions
+         WHERE transaction_type <> 'correction'
+         UNION ALL
+         SELECT correction.transaction_id, roots.root_type
+         FROM returnable_ledger_transactions correction
+         JOIN correction_roots roots ON roots.transaction_id = correction.related_transaction_id
+         WHERE correction.transaction_type = 'correction'
+       ), ledger_totals AS (
+         SELECT t.scheme_id,
+                COALESCE(SUM(CASE
+                  WHEN t.transaction_type IN ('receipt', 'historical_receipt') THEN 0
+                  WHEN t.transaction_type = 'correction' AND roots.root_type IN ('receipt', 'historical_receipt') THEN 0
+                  ELSE t.quantity_delta
+                END), 0) AS issued_quantity,
+                COALESCE(SUM(CASE
+                  WHEN t.transaction_type IN ('receipt', 'historical_receipt') THEN t.applied_quantity
+                  WHEN t.transaction_type = 'correction' AND roots.root_type IN ('receipt', 'historical_receipt') THEN -t.quantity_delta
+                  ELSE 0
+                END), 0) AS returned_quantity,
+                COALESCE(SUM(t.quantity_delta), 0) AS ledger_balance
+         FROM returnable_ledger_transactions t
+         LEFT JOIN correction_roots roots ON roots.transaction_id = t.transaction_id
+         GROUP BY t.scheme_id
+       ), account_totals AS (
+         SELECT scheme_id, COALESCE(SUM(current_balance), 0) AS outstanding_quantity,
+                COUNT(DISTINCT CASE WHEN current_balance > 0 THEN vendor_id END) AS vendors_with_outstanding
+         FROM returnable_vendor_accounts
+         GROUP BY scheme_id
+       ), version_profiles AS (
+         SELECT scheme_id,
+                COUNT(DISTINCT CONCAT(
+                  CHAR_LENGTH(COALESCE(returned_item_name, '')), ':', COALESCE(returned_item_name, ''), ':',
+                  CHAR_LENGTH(COALESCE(returned_quantity_unit, '')), ':', COALESCE(returned_quantity_unit, '')
+                )) AS measurement_versions
+         FROM returnable_scheme_versions
+         WHERE version_status IN ('published', 'retired')
+         GROUP BY scheme_id
+       ), overall_vendor_count AS (
+         SELECT COUNT(DISTINCT vendor_id) AS vendors_with_outstanding
+         FROM returnable_vendor_accounts
+         WHERE current_balance > 0
+       )
+       SELECT s.scheme_id,
+              COALESCE(current_version.scheme_name, 'Unconfigured scheme') AS scheme_name,
+              COALESCE(current_version.returned_item_name, '') AS returned_item_name,
+              COALESCE(current_version.returned_quantity_unit, '') AS returned_quantity_unit,
+              COALESCE(current_version.quantity_precision, 0) AS quantity_precision,
+              CASE WHEN COALESCE(profiles.measurement_versions, 0) = 1 THEN CAST(COALESCE(ledger.issued_quantity, 0) AS CHAR) ELSE NULL END AS issued_quantity,
+              CASE WHEN COALESCE(profiles.measurement_versions, 0) = 1 THEN CAST(COALESCE(ledger.returned_quantity, 0) AS CHAR) ELSE NULL END AS returned_quantity,
+              CAST(COALESCE(accounts.outstanding_quantity, 0) AS CHAR) AS outstanding_quantity,
+              COALESCE(accounts.vendors_with_outstanding, 0) AS vendors_with_outstanding,
+              COALESCE(profiles.measurement_versions, 0) = 1 AS measurement_versions_consistent,
+              COALESCE(accounts.outstanding_quantity, 0) = COALESCE(ledger.ledger_balance, 0) AS ledger_reconciles,
+              overall.vendors_with_outstanding AS overall_vendors_with_outstanding
+       FROM returnable_schemes s
+       LEFT JOIN returnable_scheme_versions current_version
+         ON current_version.scheme_version_id = (
+           SELECT v.scheme_version_id FROM returnable_scheme_versions v
+           WHERE v.scheme_id = s.scheme_id AND v.version_status = 'published'
+           ORDER BY v.version_number DESC LIMIT 1
+         )
+       LEFT JOIN ledger_totals ledger ON ledger.scheme_id = s.scheme_id
+       LEFT JOIN account_totals accounts ON accounts.scheme_id = s.scheme_id
+       LEFT JOIN version_profiles profiles ON profiles.scheme_id = s.scheme_id
+       CROSS JOIN overall_vendor_count overall
+       ORDER BY scheme_name, s.scheme_id`,
+    );
+    return {
+      vendors_with_outstanding: Number(rows[0]?.overall_vendors_with_outstanding ?? 0),
+      schemes: rows.map((row) => ({
+        scheme_id: String(row.scheme_id), scheme_name: String(row.scheme_name),
+        returned_item_name: String(row.returned_item_name), returned_quantity_unit: String(row.returned_quantity_unit),
+        quantity_precision: Number(row.quantity_precision),
+        issued_quantity: row.issued_quantity == null ? null : String(row.issued_quantity),
+        returned_quantity: row.returned_quantity == null ? null : String(row.returned_quantity),
+        outstanding_quantity: String(row.outstanding_quantity),
+        vendors_with_outstanding: Number(row.vendors_with_outstanding),
+        measurement_versions_consistent: Boolean(row.measurement_versions_consistent),
+        ledger_reconciles: Boolean(row.ledger_reconciles),
+      })),
+    };
   }
 
   public async listTransactions(vendorId: string, schemeId: string, page: number, pageSize: number): Promise<{ items: any[]; total: number }> {
