@@ -42,5 +42,5 @@ test('visit detail cards show vendor and recording identity without exposing vis
   assert.doesNotMatch(card, /Visit \{row\.visit_id \|\|/);
   assert.match(card, /Collection date:/);
   assert.match(card, /row\.date/);
-  assert.match(card, /row\.sales_rep_name/);
+  assert.match(card, /representativeLabel\(row\)/);
 });

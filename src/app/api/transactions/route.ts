@@ -1,7 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { query as dbQuery } from '@/lib/db';
 import { getVerifiedSession, unauthorizedResponse, forbiddenResponse } from '@/lib/session';
-import { isAgentRole, isAdminOrSupervisorRole } from '@/lib/authorization';
+import { isAgentRole, isAdminOrSupervisorRole, isAdminRole } from '@/lib/authorization';
+import { isValidActivityDate, parseSalesActivityDetailFilter } from '@/lib/dashboard/salesActivityDetailFilter.mjs';
 
 function formatDateValue(value: unknown): string {
   if (value instanceof Date) {
@@ -27,7 +28,7 @@ function mapVisitLogRow(row: any): Record<string, unknown> {
     vendor_name: row.vendor_name === null ? undefined : String(row.vendor_name),
     product_id: String(row.product_id),
     product_name: row.product_name === null ? undefined : String(row.product_name),
-    sales_rep_id: String(row.sales_rep_id),
+    sales_rep_id: row.sales_rep_id === null || row.sales_rep_id === undefined ? undefined : String(row.sales_rep_id),
     sales_rep_name: row.sales_rep_name === null ? undefined : String(row.sales_rep_name),
     opening_stock: Number(row.opening_stock) || 0,
     stock_sold: Number(row.stock_sold) || 0,
@@ -48,6 +49,7 @@ function mapVisitLogRow(row: any): Record<string, unknown> {
     actor: row.actor_name === null ? '' : String(row.actor_name),
     created_by: row.created_by === null ? undefined : String(row.created_by),
     updated_by: row.updated_by === null ? undefined : String(row.updated_by),
+    updated_by_name: row.updated_by_name === null ? undefined : String(row.updated_by_name),
     is_reversed: Boolean(row.is_reversed === 1 || row.is_reversed === true),
     reversed_at: row.reversed_at === null ? undefined : formatDateTimeValue(row.reversed_at),
     reversed_by: row.reversed_by === null ? undefined : String(row.reversed_by),
@@ -76,6 +78,22 @@ export async function GET(request: NextRequest) {
     const paymentMethod = query.get('paymentMethod') || query.get('payment_method');
     const market = query.get('market');
     const cashCollectionDateBasis = query.get('dateBasis') === 'cash_collection';
+    if (query.has('salesActivityDetail') && !isAdminRole(session.role)) return forbiddenResponse();
+    let activityDetail: ReturnType<typeof parseSalesActivityDetailFilter>;
+    try {
+      activityDetail = parseSalesActivityDetailFilter(query);
+    } catch (error) {
+      return Response.json({ status: 'error', message: error instanceof Error ? error.message : 'Invalid activity detail filter.' }, { status: 400 });
+    }
+
+    if (activityDetail) {
+      if (!cashCollectionDateBasis || !isValidActivityDate(startDate) || !isValidActivityDate(endDate) || startDate > endDate) {
+        return Response.json({ status: 'error', message: 'Sales activity details require a valid collection-date range.' }, { status: 400 });
+      }
+      filters.push(activityDetail.where);
+      Object.assign(params, activityDetail.values);
+      filters.push('COALESCE(vl.is_reversed, 0) = 0');
+    }
 
     if (vendorId) {
       const [[vendorRow]] = await dbQuery<any[]>(
@@ -114,7 +132,7 @@ export async function GET(request: NextRequest) {
         params.session_sales_rep_id = session.sales_rep_id;
       }
     }
-    if (salesRepId) {
+    if (salesRepId && !activityDetail) {
       filters.push('vl.sales_rep_id = :sales_rep_id');
       params.sales_rep_id = salesRepId;
     }
@@ -141,6 +159,7 @@ export async function GET(request: NextRequest) {
 
     const joinClause = [
       'LEFT JOIN app_users au ON au.user_id = vl.created_by',
+      'LEFT JOIN app_users modified_by_user ON modified_by_user.user_id = vl.updated_by',
       'LEFT JOIN app_users reversal_user ON reversal_user.user_id = vl.reversed_by',
       'LEFT JOIN sales_reps sr ON sr.sales_rep_id = vl.sales_rep_id',
       'LEFT JOIN vendors vendor_info ON vendor_info.vendor_id = vl.vendor_id',
@@ -153,7 +172,7 @@ export async function GET(request: NextRequest) {
     const orderBy = cashCollectionDateBasis
       ? 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp)) DESC, vl.timestamp DESC'
       : 'vl.date DESC, vl.timestamp DESC';
-    const sql = `SELECT vl.*, COALESCE(vl.cash_collection_date, DATE(vl.timestamp)) AS effective_cash_collection_date, vendor_info.vendor_name AS vendor_name, vendor_info.secondary_vendor_id AS secondary_vendor_id, product_info.product_name AS product_name, sr.name AS sales_rep_name, COALESCE(au.name, au.username) AS actor_name, COALESCE(reversal_user.name, reversal_user.username) AS reversed_by_name FROM visit_logs vl ${joinClause} ${whereClause} ORDER BY ${orderBy}`;
+    const sql = `SELECT vl.*, COALESCE(vl.cash_collection_date, DATE(vl.timestamp)) AS effective_cash_collection_date, vendor_info.vendor_name AS vendor_name, vendor_info.secondary_vendor_id AS secondary_vendor_id, product_info.product_name AS product_name, sr.name AS sales_rep_name, COALESCE(au.name, au.username) AS actor_name, COALESCE(modified_by_user.name, modified_by_user.username) AS updated_by_name, COALESCE(reversal_user.name, reversal_user.username) AS reversed_by_name FROM visit_logs vl ${joinClause} ${whereClause} ORDER BY ${orderBy}`;
     const [rows] = await dbQuery<any[]>(sql, params);
 
     return Response.json({ status: 'success', data: rows.map(mapVisitLogRow) });

@@ -132,7 +132,8 @@ test('location, product, sales representative, and attention sections are presen
   for (const label of ['Supply by Location', 'Supply by Product', 'Sales Representative Activity', 'Needs Attention', 'Vendor Balances Owing']) {
     assert.match(ui, new RegExp(label));
   }
-  assert.match(repository, /Actor unavailable - historical record/);
+  assert.match(repository, /Unassigned sales representative/);
+  assert.match(repository, /Representative unavailable/);
   assert.match(ui, /Unknown location/);
 });
 

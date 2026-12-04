@@ -6,7 +6,7 @@ import { createProduct, getProducts, getProduct, updateProduct } from '@/lib/api
 import { createSalesRep, getSalesReps, getSalesRep, updateSalesRep } from '@/lib/api/salesreps';
 import { getStats } from '@/lib/api/stats';
 import { createVendor, fetchVendorById, fetchVendors, fetchPaginatedVendors, fetchVendorStatistics, updateVendor } from '@/lib/api/vendors';
-import { createVisit, createSupply, getTransactions, getTransactionsByVendor } from '@/lib/api/transactions';
+import { createVisit, createSupply, getTransactions, getTransactionsByVendor, type TransactionQueryFilters } from '@/lib/api/transactions';
 import { addDeliveryComment, addDeliveryItems, claimDelivery, createDelivery, decideAccountabilityTransfer, getAccountabilityAgents, getAccountabilityTransfers, getDelivery, getDeliveryAccountability, getDeliveries, getDeliveryActivity, getDeliveryPreparationSummary, getForemanDeliveryPreparationSummary, getDeliveryUsers, initiateAccountabilityTransfer, markDeliveryDelivered, recordAccountabilityCollection, recordAccountabilityReturn, reassignDelivery, cancelDelivery, updateDeliveryDate, updateDeliveryDetails, type DeliveryUserOption } from '@/lib/api/deliveries';
 import { reverseVisit, transferStock, retrieveStock, resolveVendorInventoryValuation } from '@/lib/api/adminStock';
 import { getAdminActivity } from '@/lib/api/adminActivity';
@@ -119,7 +119,7 @@ export function useVendorBalanceQuery(vendorId: string) {
   });
 }
 
-export function useTransactionsQuery(filters?: { vendorId?: string; salesRepId?: string; productId?: string; startDate?: string; endDate?: string; market?: string; missingSalesRep?: boolean; dateBasis?: 'visit' | 'cash_collection' }, enabled = true) {
+export function useTransactionsQuery(filters?: TransactionQueryFilters, enabled = true) {
   return useQuery<Transaction[]>({
     queryKey: ['transactions', filters],
     queryFn: async () => {
@@ -146,6 +146,8 @@ export function useTransactionsQuery(filters?: { vendorId?: string; salesRepId?:
         sales_rep: log.sales_rep_id || '',
         actor: log.actor || '',
         created_by: log.created_by,
+        updated_by: log.updated_by,
+        updated_by_name: log.updated_by_name,
         notes: log.notes || '',
         is_reversed: Boolean(log.is_reversed),
         reversed_at: log.reversed_at,

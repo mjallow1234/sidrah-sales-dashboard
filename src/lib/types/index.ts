@@ -739,6 +739,8 @@ export interface Transaction {
   sales_rep_id?: string;
   sales_rep_name?: string;
   created_by?: string | null;
+  updated_by?: string | null;
+  updated_by_name?: string;
   opening_stock: number;
   stock_added: number;
   unit_price?: number;

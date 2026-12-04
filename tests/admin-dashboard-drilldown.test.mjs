@@ -9,7 +9,8 @@ test('Control Center preserves KPI and row scope in drill-down URLs', () => {
   assert.match(ui, /openTransactions\(/);
   assert.match(ui, /productId: row\.productId/);
   assert.match(ui, /location: row\.location/);
-  assert.match(ui, /salesRepId: row\.salesRepId/);
+  assert.match(ui, /activityRepresentativeFilter: \{ scope, salesRepId: scope === 'id' \? row\.salesRepId : undefined \}/);
+  assert.match(ui, /params\.set\('representativeScope', spec\.activityRepresentativeFilter\.scope\)/);
   assert.match(ui, /onPointClick/);
   assert.match(ui, /unassigned: true/);
   assert.match(ui, /Vendor Balance · \$\{vendor\.vendorName\}/);

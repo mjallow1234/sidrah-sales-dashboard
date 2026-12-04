@@ -408,16 +408,17 @@ export class AdminDashboardRepository extends BaseRepository {
     }
 
     return [...byRep.values()].sort((left, right) => toNumber(right.cashCollected) - toNumber(left.cashCollected) || toNumber(right.suppliedQuantity) - toNumber(left.suppliedQuantity)).slice(0, 12).map((row) => {
-      const hasIdentity = Boolean(row.salesRepId && row.salesRepName);
+      const hasSalesRepId = row.salesRepId !== null && row.salesRepId !== undefined;
+      const resolvedName = String(row.salesRepName ?? '').trim();
       return {
-        salesRepId: row.salesRepId ? String(row.salesRepId) : undefined,
-        salesRepName: hasIdentity ? String(row.salesRepName) : 'Actor unavailable - historical record',
+        salesRepId: hasSalesRepId ? String(row.salesRepId) : undefined,
+        salesRepName: !hasSalesRepId ? 'Unassigned sales representative' : resolvedName || 'Representative unavailable',
+        representativeStatus: !hasSalesRepId ? 'unassigned' : resolvedName ? 'assigned' : 'unresolved',
         visits: toNumber(row.visits),
         vendorsVisited: toNumber(row.vendorsVisited),
         suppliedQuantity: toNumber(row.suppliedQuantity),
         suppliedValue: toNumber(row.suppliedValue),
         cashCollected: toNumber(row.cashCollected),
-        hasUnresolvedIdentity: !hasIdentity,
       };
     });
   }

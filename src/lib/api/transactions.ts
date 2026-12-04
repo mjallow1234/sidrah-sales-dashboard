@@ -23,6 +23,8 @@ function mapVisitLogToTransaction(log: any): Transaction {
     sales_rep: log.sales_rep_id || '',
     actor: log.actor || '',
     created_by: log.created_by,
+    updated_by: log.updated_by,
+    updated_by_name: log.updated_by_name,
     notes: log.notes || '',
     is_reversed: Boolean(log.is_reversed),
     reversed_at: log.reversed_at,
@@ -50,11 +52,34 @@ async function fetchJson(path: string, options: RequestInit = {}) {
   return json;
 }
 
-export async function getTransactions(params?: { vendorId?: string; salesRepId?: string; productId?: string; startDate?: string; endDate?: string; market?: string; missingSalesRep?: boolean; dateBasis?: 'visit' | 'cash_collection' }): Promise<Transaction[]> {
-  const query = params ? Object.entries(params)
-    .filter(([, value]) => value !== undefined && value !== null && value !== '')
-    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`)
-    .join('&') : '';
+export interface TransactionQueryFilters {
+  vendorId?: string;
+  salesRepId?: string;
+  productId?: string;
+  startDate?: string;
+  endDate?: string;
+  market?: string;
+  missingSalesRep?: boolean;
+  dateBasis?: 'visit' | 'cash_collection';
+  salesActivityDetail?: boolean;
+  representativeScope?: 'id' | 'unassigned';
+  activitySalesRepId?: string;
+}
+
+export async function getTransactions(params?: TransactionQueryFilters): Promise<Transaction[]> {
+  const search = new URLSearchParams();
+  Object.entries(params ?? {}).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '') {
+      if (key === 'activitySalesRepId' && params?.salesActivityDetail && params.representativeScope === 'id' && value === '') search.set(key, '');
+      return;
+    }
+    if (key === 'salesActivityDetail' && value === true) {
+      search.set(key, '1');
+      return;
+    }
+    search.set(key, String(value));
+  });
+  const query = search.toString();
   const path = query ? `/api/transactions?${query}` : '/api/transactions';
   const result = await fetchJson(path);
   return Array.isArray(result.data) ? result.data.map(mapVisitLogToTransaction) : [];

@@ -83,9 +83,9 @@ function formatRecordedAt(value?: string) {
 
 type DetailKind = 'transactions' | 'vendors' | 'deliveries' | 'inventory' | 'movements' | 'summary' | 'gallons' | 'dormant' | 'vendor-status';
 type DetailRow = { label: string; value: string; detail?: string; href?: string };
-type DetailSpec = { title: string; kind: DetailKind; value: string; filters?: AdminDashboardFilters; transactionMetric?: 'cash' | 'quantity' | 'value'; deliveryFilters?: { status?: string; productId?: string; unassigned?: boolean }; productId?: string; movementType?: 'production' | 'leaving_factory'; vendorBalanceFilter?: 'owing' | 'credit'; rows?: DetailRow[]; gallonRows?: AdminDashboardGallonsVendorRow[]; vendorStatus?: 'active' | 'inactive' | 'dormant' };
+type DetailSpec = { title: string; kind: DetailKind; value: string; valueLabel?: string; filters?: AdminDashboardFilters; transactionMetric?: 'cash' | 'quantity' | 'value'; activityRepresentativeFilter?: { scope: 'id' | 'unassigned'; salesRepId?: string }; deliveryFilters?: { status?: string; productId?: string; unassigned?: boolean }; productId?: string; movementType?: 'production' | 'leaving_factory'; vendorBalanceFilter?: 'owing' | 'credit'; rows?: DetailRow[]; gallonRows?: AdminDashboardGallonsVendorRow[]; vendorStatus?: 'active' | 'inactive' | 'dormant' };
 
-function detailFromSearchParams(params: { get(name: string): string | null }): DetailSpec | null {
+function detailFromSearchParams(params: { get(name: string): string | null; has(name: string): boolean }): DetailSpec | null {
   const kind = params.get('detail');
   if (kind === 'dormant' || kind === 'vendor-status') {
     const status = params.get('detailStatus');
@@ -100,12 +100,24 @@ function detailFromSearchParams(params: { get(name: string): string | null }): D
     const metric = params.get('detailMetric');
     if (metric !== 'cash' && metric !== 'quantity' && metric !== 'value') return null;
     const defaults = defaultFilters();
-    return { title: metric === 'cash' ? 'Cash Collected' : metric === 'quantity' ? 'Supplied Quantity' : 'Supplied Value', value: '', kind: 'transactions', transactionMetric: metric, filters: { startDate: validDateParam(params.get('startDate')) ?? defaults.startDate, endDate: validDateParam(params.get('endDate')) ?? defaults.endDate, productId: params.get('productId') || undefined, location: params.get('detailLocation') || params.get('location') || undefined, salesRepId: params.get('salesRepId') || undefined } };
+    let activityRepresentativeFilter: DetailSpec['activityRepresentativeFilter'];
+    if (params.has('salesActivityDetail')) {
+      if (params.get('salesActivityDetail') !== '1' || metric !== 'cash') return null;
+      const scope = params.get('representativeScope');
+      if (scope === 'unassigned' && !params.has('activitySalesRepId')) {
+        activityRepresentativeFilter = { scope: 'unassigned' };
+      } else if (scope === 'id' && params.has('activitySalesRepId')) {
+        activityRepresentativeFilter = { scope: 'id', salesRepId: params.get('activitySalesRepId') ?? '' };
+      } else {
+        return null;
+      }
+    }
+    return { title: metric === 'cash' ? 'Cash Collected' : metric === 'quantity' ? 'Supplied Quantity' : 'Supplied Value', value: '', valueLabel: activityRepresentativeFilter ? 'Cash collected (collection date)' : undefined, kind: 'transactions', transactionMetric: metric, activityRepresentativeFilter, filters: { startDate: validDateParam(params.get('startDate')) ?? defaults.startDate, endDate: validDateParam(params.get('endDate')) ?? defaults.endDate, productId: params.get('productId') || undefined, location: params.get('detailLocation') || params.get('location') || undefined, salesRepId: activityRepresentativeFilter ? undefined : params.get('salesRepId') || undefined } };
   }
   return null;
 }
 
-function ModalShell({ title, value, onClose, children }: { title: string; value: string; onClose: () => void; children: React.ReactNode }) {
+function ModalShell({ title, value, valueLabel = 'Total represented', onClose, children }: { title: string; value: string; valueLabel?: string; onClose: () => void; children: React.ReactNode }) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); };
     document.addEventListener('keydown', onKeyDown);
@@ -114,11 +126,16 @@ function ModalShell({ title, value, onClose, children }: { title: string; value:
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/40 p-3 sm:items-center" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <div role="dialog" aria-modal="true" aria-label={title} className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-white p-5 shadow-xl sm:p-6">
-        <div className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sidrah-500">Dashboard detail</p><h2 className="mt-1 text-xl font-semibold text-slate-950">{title}</h2><p className="mt-2 text-sm text-slate-600">Total represented: <span className="font-semibold text-slate-900">{value}</span></p></div><button type="button" aria-label="Close detail" onClick={onClose} className="rounded-full px-3 py-2 text-slate-500 hover:bg-slate-100">×</button></div>
+        <div className="flex items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sidrah-500">Dashboard detail</p><h2 className="mt-1 text-xl font-semibold text-slate-950">{title}</h2><p className="mt-2 text-sm text-slate-600">{valueLabel}: <span className="font-semibold text-slate-900">{value}</span></p></div><button type="button" aria-label="Close detail" onClick={onClose} className="rounded-full px-3 py-2 text-slate-500 hover:bg-slate-100">×</button></div>
         <div className="mt-5">{children}</div>
       </div>
     </div>
   );
+}
+
+function representativeLabel(row: Transaction) {
+  if (row.sales_rep_id === undefined || row.sales_rep_id === null) return 'Unassigned';
+  return row.sales_rep_name?.trim() || 'Representative unavailable';
 }
 
 function TransactionDetailRows({ rows, metric, returnTo }: { rows: Transaction[]; metric?: 'cash' | 'quantity' | 'value'; returnTo?: string }) {
@@ -131,9 +148,13 @@ function TransactionDetailRows({ rows, metric, returnTo }: { rows: Transaction[]
         <p className="font-semibold text-slate-900">{row.vendor_id ? <Link href={vendorHref(row.vendor_id, returnTo)} className="text-sidrah-700 hover:underline">{row.vendor_name || row.vendor_id}</Link> : row.vendor_name || 'Unknown vendor'}</p>
         <p className="font-semibold text-slate-800">{metric === 'cash' ? formatCurrency(row.cash_collected) : metric === 'value' ? formatCurrency(row.stock_added * (row.unit_price ?? 0)) : formatNumber(row.stock_added)}</p>
       </div>
-      <p className="mt-1 text-sm text-slate-600">Vendor ID: {row.vendor_id || 'Not available'}{row.secondary_vendor_id ? ` · ${row.secondary_vendor_id}` : ''} · Visit date: {row.date} · {row.sales_rep_name || row.sales_rep_id || 'Unassigned agent'}</p>
+      <p className="mt-1 text-sm text-slate-600">Vendor ID: {row.vendor_id || 'Not available'}{row.secondary_vendor_id ? ` · ${row.secondary_vendor_id}` : ''}</p>
+      <p className="mt-1 text-sm text-slate-600">Sales representative: {representativeLabel(row)}</p>
+      <p className="mt-1 text-sm text-slate-600">Recorded by: {row.actor?.trim() || 'Unknown user'}</p>
+      <p className="mt-1 text-sm text-slate-600">Last modified by: {row.updated_by ? row.updated_by_name?.trim() || 'Unknown user' : 'Not recorded'}</p>
       {metric === 'cash' ? <>
-        <p className="mt-1 text-sm text-slate-600">Collection date: {row.effective_cash_collection_date || row.cash_collection_date || row.timestamp?.slice(0, 10) || ''}</p>
+        <p className="mt-1 text-sm text-slate-600">Visit date: {row.date || 'Not available'}</p>
+        <p className="mt-1 text-sm text-slate-600">Collection date: {row.effective_cash_collection_date || row.cash_collection_date || row.timestamp?.slice(0, 10) || 'Not available'}</p>
         <p className="mt-1 text-sm text-slate-600">Recorded at: {formatRecordedAt(row.timestamp)}</p>
       </> : null}
       <div className="mt-3"><span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${reversed ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>{reversed ? 'Reversed' : 'Active'}</span></div>
@@ -147,7 +168,7 @@ function TransactionDetailRows({ rows, metric, returnTo }: { rows: Transaction[]
 }
 
 function DetailModal({ spec, onClose, returnTo }: { spec: DetailSpec; onClose: () => void; returnTo?: string }) {
-  const transactionFilters = spec.filters ? { startDate: spec.filters.startDate, endDate: spec.filters.endDate, productId: spec.filters.productId, market: spec.filters.location, salesRepId: spec.filters.salesRepId, dateBasis: spec.transactionMetric === 'cash' ? 'cash_collection' as const : 'visit' as const } : undefined;
+  const transactionFilters = spec.filters ? { startDate: spec.filters.startDate, endDate: spec.filters.endDate, productId: spec.filters.productId, market: spec.filters.location, salesRepId: spec.activityRepresentativeFilter ? undefined : spec.filters.salesRepId, dateBasis: spec.transactionMetric === 'cash' ? 'cash_collection' as const : 'visit' as const, salesActivityDetail: spec.activityRepresentativeFilter ? true : undefined, representativeScope: spec.activityRepresentativeFilter?.scope, activitySalesRepId: spec.activityRepresentativeFilter?.salesRepId } : undefined;
   const transactions = useTransactionsQuery(transactionFilters, spec.kind === 'transactions');
   const vendors = usePaginatedVendorsQuery({ location: spec.filters?.location, salesRepId: spec.filters?.salesRepId, balance: spec.vendorBalanceFilter }, 1, 1000, spec.kind === 'vendors');
   const balances = useVendorBalancesQuery(spec.kind === 'vendors');
@@ -182,7 +203,7 @@ function DetailModal({ spec, onClose, returnTo }: { spec: DetailSpec; onClose: (
     body = movements.isLoading ? <p className="text-sm text-slate-500">Loading factory movements...</p> : rows.length ? <div className="space-y-2">{rows.map((row: FactoryStockMovement) => <div key={row.movement_id} className="flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50 p-3"><div><p className="font-semibold text-slate-900">{row.product_name || row.product_id}</p><p className="text-sm text-slate-600">{row.movement_type} · {String(row.occurred_at).slice(0, 10)}</p></div><span className="font-semibold text-slate-800">{formatNumber(row.quantity)} {row.unit || 'units'}</span></div>)}</div> : <EmptyState text="No factory movement records." />;
   }
   if (spec.kind === 'dormant' || spec.kind === 'vendor-status') return <DormantVendorsModal onClose={onClose} status={spec.vendorStatus ?? 'dormant'} />;
-  return <ModalShell title={spec.title} value={spec.value} onClose={onClose}>{body}</ModalShell>;
+  return <ModalShell title={spec.title} value={spec.value} valueLabel={spec.valueLabel} onClose={onClose}>{body}</ModalShell>;
 }
 
 function trendValue(point: AdminDashboardTrendPoint, metric: AdminDashboardTrendMetric) {
@@ -330,7 +351,6 @@ function SalesRepActivity({ rows, onSelect }: { rows: AdminDashboardSalesRepRow[
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="font-semibold text-slate-900">{row.salesRepName}</p>
-              {row.hasUnresolvedIdentity ? <p className="mt-1 text-xs text-amber-700">Legacy records include unresolved actor identity.</p> : null}
             </div>
             <button type="button" onClick={() => onSelect(row)} className="text-sm font-semibold text-sidrah-700 hover:underline">View activity</button>
           </div>
@@ -338,8 +358,8 @@ function SalesRepActivity({ rows, onSelect }: { rows: AdminDashboardSalesRepRow[
             <div><p className="text-xs uppercase text-slate-500">Visits</p><p className="font-semibold">{formatNumber(row.visits)}</p></div>
             <div><p className="text-xs uppercase text-slate-500">Vendors</p><p className="font-semibold">{formatNumber(row.vendorsVisited)}</p></div>
             <div><p className="text-xs uppercase text-slate-500">Supply</p><p className="font-semibold">{formatNumber(row.suppliedQuantity)}</p></div>
-            <div><p className="text-xs uppercase text-slate-500">Value</p><p className="font-semibold">{formatCurrency(row.suppliedValue)}</p></div>
-            <div><p className="text-xs uppercase text-slate-500">Cash</p><p className="font-semibold">{formatCurrency(row.cashCollected)}</p></div>
+            <div><p className="text-xs uppercase text-slate-500">Expected cash</p><p className="font-semibold">{formatCurrency(row.suppliedValue)}</p></div>
+            <div><p className="text-xs uppercase text-slate-500">Cash collected</p><p className="font-semibold">{formatCurrency(row.cashCollected)}</p></div>
           </div>
         </article>
       ))}
@@ -404,21 +424,41 @@ export function AdminControlCenter() {
     params.delete('detailLocation');
     params.delete('detailVendorTypeId');
     params.delete('detailMetric');
+    params.delete('salesActivityDetail');
+    params.delete('representativeScope');
+    params.delete('activitySalesRepId');
     params.set('detail', spec.kind);
     if (spec.vendorStatus) params.set('detailStatus', spec.vendorStatus); else params.delete('detailStatus');
     if (spec.vendorBalanceFilter) params.set('detailBalance', spec.vendorBalanceFilter); else params.delete('detailBalance');
     if (spec.transactionMetric) params.set('detailMetric', spec.transactionMetric); else params.delete('detailMetric');
+    if (spec.activityRepresentativeFilter) {
+      params.set('salesActivityDetail', '1');
+      params.set('representativeScope', spec.activityRepresentativeFilter.scope);
+      if (spec.activityRepresentativeFilter.scope === 'id') params.set('activitySalesRepId', spec.activityRepresentativeFilter.salesRepId ?? '');
+    }
     if (spec.kind === 'transactions' && spec.filters?.location && spec.filters.location !== params.get('location')) params.set('detailLocation', spec.filters.location);
     router.replace(`/dashboard?${params.toString()}`, { scroll: false });
   }
   function closeDetail() {
     setDetail(null);
     const params = new URLSearchParams(searchParams.toString());
-    ['detail', 'detailStatus', 'detailBalance', 'detailMetric', 'detailLocation', 'detailVendorTypeId'].forEach((key) => params.delete(key));
+    ['detail', 'detailStatus', 'detailBalance', 'detailMetric', 'detailLocation', 'detailVendorTypeId', 'salesActivityDetail', 'representativeScope', 'activitySalesRepId'].forEach((key) => params.delete(key));
     const query = params.toString();
     router.replace(query ? `/dashboard?${query}` : '/dashboard', { scroll: false });
   }
   const openTransactions = (title: string, value: string, transactionMetric: 'cash' | 'quantity' | 'value', extra?: Partial<AdminDashboardFilters>) => openDetail({ title, value, kind: 'transactions', filters: { ...periodFilters, ...extra }, transactionMetric });
+  function openSalesRepActivity(row: AdminDashboardSalesRepRow) {
+    const scope = row.salesRepId === undefined ? 'unassigned' as const : 'id' as const;
+    openDetail({
+      title: `Sales Activity · ${row.salesRepName}`,
+      value: formatCurrency(row.cashCollected),
+      valueLabel: 'Cash collected (collection date)',
+      kind: 'transactions',
+      filters: { ...periodFilters, salesRepId: undefined },
+      transactionMetric: 'cash',
+      activityRepresentativeFilter: { scope, salesRepId: scope === 'id' ? row.salesRepId : undefined },
+    });
+  }
   const openSummary = (title: string, value: string, rows: DetailRow[]) => setDetail({ title, value, kind: 'summary', rows });
 
   return (
@@ -553,8 +593,8 @@ export function AdminControlCenter() {
 
             <div className="grid gap-6 xl:grid-cols-[1fr_1fr]">
               <Panel>
-                <div className="flex items-center gap-3"><Users className="h-5 w-5 text-sidrah-600" /><div><p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Who</p><h2 className="mt-1 text-xl font-semibold text-slate-900">Sales Representative Activity</h2></div></div>
-                <SalesRepActivity rows={summary.salesReps} onSelect={(row) => openTransactions(`Sales Activity · ${row.salesRepName}`, formatCurrency(row.cashCollected), 'cash', { salesRepId: row.salesRepId })} />
+                <div className="flex items-center gap-3"><Users className="h-5 w-5 text-sidrah-600" /><div><p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Who</p><h2 className="mt-1 text-xl font-semibold text-slate-900">Sales Representative Activity</h2><p className="mt-1 text-sm text-slate-500">Visit activity uses Visit dates; cash collected uses collection dates.</p></div></div>
+                <SalesRepActivity rows={summary.salesReps} onSelect={openSalesRepActivity} />
               </Panel>
 
               <Panel>

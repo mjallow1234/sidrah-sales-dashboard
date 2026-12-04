@@ -60,12 +60,12 @@ export interface AdminDashboardProductRow {
 export interface AdminDashboardSalesRepRow {
   salesRepId?: string;
   salesRepName: string;
+  representativeStatus: 'assigned' | 'unassigned' | 'unresolved';
   visits: number;
   vendorsVisited: number;
   suppliedQuantity: number;
   suppliedValue: number;
   cashCollected: number;
-  hasUnresolvedIdentity?: boolean;
 }
 
 export interface AdminDashboardDeliverySummary {
