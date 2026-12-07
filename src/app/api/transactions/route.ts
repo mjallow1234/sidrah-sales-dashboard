@@ -4,6 +4,12 @@ import { getVerifiedSession, unauthorizedResponse, forbiddenResponse } from '@/l
 import { isAgentRole, isAdminOrSupervisorRole, isAdminRole } from '@/lib/authorization';
 import { isValidActivityDate, parseSalesActivityDetailFilter } from '@/lib/dashboard/salesActivityDetailFilter.mjs';
 import { SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL, SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL } from '@/lib/dashboard/salesActivityCollectionDate.mjs';
+import {
+  SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL,
+  SALES_ACTIVITY_EFFECTIVE_REP_NAME_SQL,
+  SALES_ACTIVITY_REPRESENTATIVE_SCOPE_SQL,
+  resolveEffectiveSalesRepresentative,
+} from '@/lib/dashboard/salesActivityAttribution.mjs';
 
 function formatDateValue(value: unknown): string {
   if (value instanceof Date) {
@@ -25,6 +31,24 @@ function hasPositiveDecimal(value: unknown): boolean {
 }
 
 function mapVisitLogRow(row: any): Record<string, unknown> {
+  const creatorId = row.created_by == null ? undefined : String(row.created_by);
+  const modifierId = row.updated_by == null ? undefined : String(row.updated_by);
+  const creatorRole = row.creator_role == null ? undefined : String(row.creator_role);
+  const creatorSalesRepId = row.creator_sales_rep_id == null ? undefined : String(row.creator_sales_rep_id);
+  const modifierRole = row.updated_by_role == null ? undefined : String(row.updated_by_role);
+  const modifierSalesRepId = row.updated_by_sales_rep_id == null ? undefined : String(row.updated_by_sales_rep_id);
+  const effectiveAttribution = row.representative_scope == null ? undefined : resolveEffectiveSalesRepresentative({
+    salesRepId: row.sales_rep_id == null ? null : String(row.sales_rep_id),
+    salesRepName: row.effective_sales_rep_name == null ? null : String(row.effective_sales_rep_name),
+    creator: { user_id: creatorId, role: creatorRole, sales_rep_id: creatorSalesRepId },
+  });
+  const effectiveSalesRepId = row.effective_sales_rep_id == null ? undefined : String(row.effective_sales_rep_id);
+  const creatorIdentityKey = creatorRole === 'agent' && creatorSalesRepId
+    ? `rep:${creatorSalesRepId}`
+    : creatorId ? `user:${creatorId}` : undefined;
+  const modifierIdentityKey = modifierRole === 'agent' && modifierSalesRepId
+    ? `rep:${modifierSalesRepId}`
+    : modifierId ? `user:${modifierId}` : undefined;
   return {
     visit_id: String(row.visit_id),
     timestamp: formatDateTimeValue(row.timestamp),
@@ -36,6 +60,10 @@ function mapVisitLogRow(row: any): Record<string, unknown> {
     product_name: row.product_name === null ? undefined : String(row.product_name),
     sales_rep_id: row.sales_rep_id === null || row.sales_rep_id === undefined ? undefined : String(row.sales_rep_id),
     sales_rep_name: row.sales_rep_name === null ? undefined : String(row.sales_rep_name),
+    effective_sales_rep_id: effectiveAttribution?.salesRepId ?? effectiveSalesRepId,
+    effective_sales_rep_name: effectiveAttribution?.salesRepName ?? (row.effective_sales_rep_name == null ? undefined : String(row.effective_sales_rep_name)),
+    effective_sales_rep_identity_key: effectiveAttribution?.status === 'unresolved' ? undefined : effectiveAttribution?.identityKey,
+    representative_scope: row.representative_scope === null || row.representative_scope === undefined ? undefined : String(row.representative_scope),
     opening_stock: Number(row.opening_stock) || 0,
     stock_sold: Number(row.stock_sold) || 0,
     stock_added: Number(row.stock_added) || 0,
@@ -57,8 +85,14 @@ function mapVisitLogRow(row: any): Record<string, unknown> {
     longitude: row.longitude === null ? undefined : Number(row.longitude),
     notes: row.notes === null ? undefined : String(row.notes),
     actor: row.actor_name === null ? '' : String(row.actor_name),
-    created_by: row.created_by === null ? undefined : String(row.created_by),
-    updated_by: row.updated_by === null ? undefined : String(row.updated_by),
+    created_by: creatorId,
+    creator_role: creatorRole,
+    creator_sales_rep_id: creatorSalesRepId,
+    creator_identity_key: creatorIdentityKey,
+    updated_by: modifierId,
+    updated_by_role: modifierRole,
+    updated_by_sales_rep_id: modifierSalesRepId,
+    updated_by_identity_key: modifierIdentityKey,
     updated_by_name: row.updated_by_name === null ? undefined : String(row.updated_by_name),
     is_reversed: Boolean(row.is_reversed === 1 || row.is_reversed === true),
     reversed_at: row.reversed_at === null ? undefined : formatDateTimeValue(row.reversed_at),
@@ -98,7 +132,7 @@ export async function GET(request: NextRequest) {
 
     if (activityDetail) {
       if (!cashCollectionDateBasis || !isValidActivityDate(startDate) || !isValidActivityDate(endDate) || startDate > endDate) {
-        return Response.json({ status: 'error', message: 'Sales activity details require a valid collection-date range.' }, { status: 400 });
+        return Response.json({ status: 'error', message: 'Sales activity details require a valid activity-date range.' }, { status: 400 });
       }
       filters.push(activityDetail.where);
       Object.assign(params, activityDetail.values);
@@ -191,7 +225,14 @@ export async function GET(request: NextRequest) {
       ? SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL
       : 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp))';
     const selectedActivityDate = activityDetail ? `${activityDateExpression} AS effective_sales_activity_date,` : '';
-    const sql = `SELECT vl.*, ${selectedCollectionDateExpression} AS effective_cash_collection_date, ${selectedActivityDate} vendor_info.vendor_name AS vendor_name, vendor_info.secondary_vendor_id AS secondary_vendor_id, product_info.product_name AS product_name, sr.name AS sales_rep_name, COALESCE(au.name, au.username) AS actor_name, COALESCE(modified_by_user.name, modified_by_user.username) AS updated_by_name, COALESCE(reversal_user.name, reversal_user.username) AS reversed_by_name FROM visit_logs vl ${joinClause} ${whereClause} ORDER BY ${orderBy}`;
+    const selectedActivityAttribution = activityDetail
+      ? `${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} AS effective_sales_rep_id, ${SALES_ACTIVITY_EFFECTIVE_REP_NAME_SQL} AS effective_sales_rep_name, ${SALES_ACTIVITY_REPRESENTATIVE_SCOPE_SQL} AS representative_scope, au.role AS creator_role, au.sales_rep_id AS creator_sales_rep_id, modified_by_user.role AS updated_by_role, modified_by_user.sales_rep_id AS updated_by_sales_rep_id,`
+      : '';
+    const salesRepJoin = activityDetail
+      ? `LEFT JOIN sales_reps sr ON sr.sales_rep_id = ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}`
+      : 'LEFT JOIN sales_reps sr ON sr.sales_rep_id = vl.sales_rep_id';
+    const activityJoins = joinClause.replace('LEFT JOIN sales_reps sr ON sr.sales_rep_id = vl.sales_rep_id', salesRepJoin);
+    const sql = `SELECT vl.*, ${selectedCollectionDateExpression} AS effective_cash_collection_date, ${selectedActivityDate} ${selectedActivityAttribution} vendor_info.vendor_name AS vendor_name, vendor_info.secondary_vendor_id AS secondary_vendor_id, product_info.product_name AS product_name, sr.name AS sales_rep_name, COALESCE(au.name, au.username) AS actor_name, COALESCE(modified_by_user.name, modified_by_user.username) AS updated_by_name, COALESCE(reversal_user.name, reversal_user.username) AS reversed_by_name FROM visit_logs vl ${activityJoins} ${whereClause} ORDER BY ${orderBy}`;
     const [rows] = await dbQuery<any[]>(sql, params);
 
     return Response.json({ status: 'success', data: rows.map(mapVisitLogRow) });

@@ -19,6 +19,10 @@ import type {
 import type { RepositoryDbClient } from './types';
 import { BaseRepository } from './BaseRepository';
 import { SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL } from '@/lib/dashboard/salesActivityCollectionDate.mjs';
+import {
+  SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL,
+  SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL,
+} from '@/lib/dashboard/salesActivityAttribution.mjs';
 
 type QueryParams = Record<string, unknown>;
 
@@ -365,10 +369,18 @@ export class AdminDashboardRepository extends BaseRepository {
 
   private async getSalesReps(filters: AdminDashboardFilters): Promise<AdminDashboardSalesRepRow[]> {
     const params: QueryParams = {};
-    const where = this.visitConditions(filters, params, 'v', SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL).join(' AND ');
+    const whereFilters = { ...filters, salesRepId: undefined };
+    const conditions = this.visitConditions(whereFilters, params, 'v', SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL);
+    if (filters.salesRepId) {
+      conditions.push(`${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} = :salesRepId`);
+      params.salesRepId = filters.salesRepId;
+    }
+    const where = conditions.join(' AND ');
     const [rows] = await this.execute<Array<{
       salesRepId: string | null;
-      salesRepName: string | null;
+      salesRepName: string;
+      representativeScope: 'id' | 'agent_creator' | 'unassigned';
+      representativeFilterId: string | null;
       visits: number | string;
       vendorsVisited: number | string;
       suppliedQuantity: number | string;
@@ -376,8 +388,26 @@ export class AdminDashboardRepository extends BaseRepository {
       cashCollected: string | number;
     }>>(
       `SELECT
-         vl.sales_rep_id AS salesRepId,
-         sr.name AS salesRepName,
+         ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} AS salesRepId,
+         CASE
+           WHEN ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} IS NOT NULL THEN
+             CASE
+               WHEN MAX(sr.name) IS NOT NULL THEN MAX(sr.name)
+               WHEN SUM(CASE WHEN vl.sales_rep_id IS NOT NULL THEN 1 ELSE 0 END) > 0 THEN 'Representative unavailable'
+               ELSE COALESCE(MAX(au.name), MAX(au.username), 'Representative unavailable')
+             END
+           WHEN MAX(CASE WHEN au.role = 'agent' THEN 1 ELSE 0 END) = 1 THEN COALESCE(MAX(au.name), MAX(au.username), 'Representative unavailable')
+           ELSE 'Unassigned sales representative'
+         END AS salesRepName,
+         CASE
+           WHEN ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} IS NOT NULL THEN 'id'
+           WHEN MAX(CASE WHEN au.role = 'agent' THEN 1 ELSE 0 END) = 1 THEN 'agent_creator'
+           ELSE 'unassigned'
+         END AS representativeScope,
+         CASE
+           WHEN ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} IS NOT NULL THEN ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}
+           ELSE MAX(${SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL})
+         END AS representativeFilterId,
          COUNT(*) AS visits,
          COUNT(DISTINCT vl.vendor_id) AS vendorsVisited,
          COALESCE(SUM(vl.stock_added), 0) AS suppliedQuantity,
@@ -385,9 +415,10 @@ export class AdminDashboardRepository extends BaseRepository {
          CAST(COALESCE(SUM(vl.cash_collected), 0) AS CHAR) AS cashCollected
        FROM visit_logs vl
        INNER JOIN vendors v ON v.vendor_id = vl.vendor_id
-       LEFT JOIN sales_reps sr ON sr.sales_rep_id = vl.sales_rep_id
+       LEFT JOIN app_users au ON au.user_id = vl.created_by
+       LEFT JOIN sales_reps sr ON sr.sales_rep_id = ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}
        WHERE ${where}
-       GROUP BY vl.sales_rep_id, sr.name
+       GROUP BY ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}, ${SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL}
        ORDER BY COALESCE(SUM(vl.cash_collected), 0) DESC, COALESCE(SUM(vl.stock_added), 0) DESC
        LIMIT 12`,
       params,
@@ -395,11 +426,17 @@ export class AdminDashboardRepository extends BaseRepository {
 
     return rows.map((row) => {
       const hasSalesRepId = row.salesRepId !== null && row.salesRepId !== undefined;
-      const resolvedName = String(row.salesRepName ?? '').trim();
+      const representativeStatus = row.representativeScope === 'unassigned'
+        ? 'unassigned' as const
+        : String(row.salesRepName ?? '').trim() === 'Representative unavailable'
+          ? 'unresolved' as const
+          : 'assigned' as const;
       return {
         salesRepId: hasSalesRepId ? String(row.salesRepId) : undefined,
-        salesRepName: !hasSalesRepId ? 'Unassigned sales representative' : resolvedName || 'Representative unavailable',
-        representativeStatus: !hasSalesRepId ? 'unassigned' : resolvedName ? 'assigned' : 'unresolved',
+        salesRepName: String(row.salesRepName ?? (row.representativeScope === 'unassigned' ? 'Unassigned sales representative' : 'Representative unavailable')),
+        representativeStatus,
+        representativeFilterScope: row.representativeScope,
+        representativeFilterId: row.representativeFilterId == null ? undefined : String(row.representativeFilterId),
         visits: toNumber(row.visits),
         vendorsVisited: toNumber(row.vendorsVisited),
         suppliedQuantity: toNumber(row.suppliedQuantity),

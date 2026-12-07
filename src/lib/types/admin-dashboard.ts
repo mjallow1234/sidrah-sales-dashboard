@@ -61,6 +61,8 @@ export interface AdminDashboardSalesRepRow {
   salesRepId?: string;
   salesRepName: string;
   representativeStatus: 'assigned' | 'unassigned' | 'unresolved';
+  representativeFilterScope: 'id' | 'agent_creator' | 'unassigned';
+  representativeFilterId?: string;
   visits: number;
   vendorsVisited: number;
   suppliedQuantity: number;

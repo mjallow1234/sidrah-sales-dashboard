@@ -16,7 +16,7 @@ test('one shared SQL date expression drives summary eligibility and detail filte
   const dateSql = read('src/lib/dashboard/salesActivityCollectionDate.mjs');
   const repository = read('src/repositories/AdminDashboardRepository.ts');
   const route = read('src/app/api/transactions/route.ts');
-  assert.match(repository, /visitConditions\(filters, params, 'v', SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL\)/);
+  assert.match(repository, /visitConditions\(whereFilters, params, 'v', SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL\)/);
   assert.match(route, /activityDetail\s*\?\s*SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL/);
   assert.match(route, /filters\.push\(`\$\{activityDateExpression\} >= :startDate`\)/);
   assert.match(route, /filters\.push\(`\$\{activityDateExpression\} <= :endDate`\)/);
@@ -86,9 +86,9 @@ test('summary counts and sums share one active, effective-date-filtered record s
   assert.match(query, /SUM\(vl\.stock_added\)/);
   assert.match(query, /SUM\(vl\.expected_cash\)/);
   assert.match(query, /SUM\(vl\.cash_collected\)/);
-  assert.match(query, /visitConditions\(filters, params, 'v', SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL\)/);
+  assert.match(query, /visitConditions\(whereFilters, params, 'v', SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL\)/);
   assert.match(repository, /const conditions = \['COALESCE\(vl\.is_reversed, 0\) = 0'\]/);
-  assert.match(query, /GROUP BY vl\.sales_rep_id, sr\.name/);
+  assert.match(query, /GROUP BY \$\{SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL\}, \$\{SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL\}/);
   assert.match(query, /ORDER BY COALESCE\(SUM\(vl\.cash_collected\), 0\) DESC/);
   assert.match(query, /CAST\(COALESCE\(SUM\(vl\.expected_cash\), 0\) AS CHAR\) AS expectedCash/);
   assert.match(query, /CAST\(COALESCE\(SUM\(vl\.cash_collected\), 0\) AS CHAR\) AS cashCollected/);
@@ -131,12 +131,13 @@ test('representative NULL and unresolved IDs stay distinct and activity detail k
   const repository = read('src/repositories/AdminDashboardRepository.ts');
   const route = read('src/app/api/transactions/route.ts');
   const ui = read('src/components/dashboard/admin-control-center.tsx');
-  assert.match(repository, /salesRepName: !hasSalesRepId \? 'Unassigned sales representative' : resolvedName \|\| 'Representative unavailable'/);
-  assert.match(repository, /salesRepId: hasSalesRepId \? String\(row\.salesRepId\) : undefined/);
+  assert.match(repository, /representativeFilterScope: row\.representativeScope/);
+  assert.match(repository, /SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL/);
   assert.match(route, /cash_collected_exact: row\.cash_collected == null \? '0\.00' : String\(row\.cash_collected\)/);
   assert.match(route, /expected_cash_exact: row\.expected_cash == null \? '0\.00' : String\(row\.expected_cash\)/);
   assert.match(ui, /formatExactCurrency\(row\.cash_collected_exact \?\? String\(row\.cash_collected\)\)/);
-  assert.match(ui, /Cash collection date: \{row\.cash_collected > 0 \? row\.cash_collection_date \|\| 'Not recorded separately; original recorded date used' : 'No cash collected'\}/);
+  assert.match(ui, /row\.cash_collected > 0 \? <p className="mt-1 text-sm text-slate-600">Cash collection date:/);
+  assert.doesNotMatch(ui, /No cash collected<\/p>/);
   assert.match(ui, /Activity date: \{row\.effective_sales_activity_date/);
   assert.match(ui, /Expected cash/);
   assert.match(ui, /Cash collected/);

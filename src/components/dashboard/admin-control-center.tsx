@@ -9,6 +9,7 @@ import { useVendorBalancesQuery } from '@/lib/hooks/queries';
 import { DormantVendorsModal } from '@/components/dashboard/dormant-vendors-modal';
 import { vendorHref } from '@/lib/navigation/vendorNavigation';
 import { DATE_RANGE_PRESETS, getDateRangeForPreset, matchingDatePreset, type DateRangePresetId } from '@/lib/dateRangePresets.mjs';
+import { getDistinctSalesActivityIdentityLines } from '@/lib/dashboard/salesActivityAttribution.mjs';
 import { useAdminDashboardSummaryQuery } from '@/lib/hooks/use-admin-dashboard-summary';
 import type {
   AdminDashboardFilters,
@@ -91,7 +92,7 @@ function formatRecordedAt(value?: string) {
 
 type DetailKind = 'transactions' | 'vendors' | 'deliveries' | 'inventory' | 'movements' | 'summary' | 'gallons' | 'dormant' | 'vendor-status';
 type DetailRow = { label: string; value: string; detail?: string; href?: string };
-type DetailSpec = { title: string; kind: DetailKind; value: string; valueLabel?: string; filters?: AdminDashboardFilters; transactionMetric?: 'cash' | 'quantity' | 'value'; activityRepresentativeFilter?: { scope: 'id' | 'unassigned'; salesRepId?: string }; deliveryFilters?: { status?: string; productId?: string; unassigned?: boolean }; productId?: string; movementType?: 'production' | 'leaving_factory'; vendorBalanceFilter?: 'owing' | 'credit'; rows?: DetailRow[]; gallonRows?: AdminDashboardGallonsVendorRow[]; vendorStatus?: 'active' | 'inactive' | 'dormant' };
+type DetailSpec = { title: string; kind: DetailKind; value: string; valueLabel?: string; filters?: AdminDashboardFilters; transactionMetric?: 'cash' | 'quantity' | 'value'; activityRepresentativeFilter?: { scope: 'id' | 'agent_creator' | 'unassigned'; salesRepId?: string; creatorUserId?: string }; deliveryFilters?: { status?: string; productId?: string; unassigned?: boolean }; productId?: string; movementType?: 'production' | 'leaving_factory'; vendorBalanceFilter?: 'owing' | 'credit'; rows?: DetailRow[]; gallonRows?: AdminDashboardGallonsVendorRow[]; vendorStatus?: 'active' | 'inactive' | 'dormant' };
 
 function detailFromSearchParams(params: { get(name: string): string | null; has(name: string): boolean }): DetailSpec | null {
   const kind = params.get('detail');
@@ -112,10 +113,12 @@ function detailFromSearchParams(params: { get(name: string): string | null; has(
     if (params.has('salesActivityDetail')) {
       if (params.get('salesActivityDetail') !== '1' || metric !== 'cash') return null;
       const scope = params.get('representativeScope');
-      if (scope === 'unassigned' && !params.has('activitySalesRepId')) {
+      if (scope === 'unassigned' && !params.has('activitySalesRepId') && !params.has('activityCreatorUserId')) {
         activityRepresentativeFilter = { scope: 'unassigned' };
-      } else if (scope === 'id' && params.has('activitySalesRepId')) {
+      } else if (scope === 'id' && params.has('activitySalesRepId') && !params.has('activityCreatorUserId')) {
         activityRepresentativeFilter = { scope: 'id', salesRepId: params.get('activitySalesRepId') ?? '' };
+      } else if (scope === 'agent_creator' && params.has('activityCreatorUserId')) {
+        activityRepresentativeFilter = { scope: 'agent_creator', creatorUserId: params.get('activityCreatorUserId') ?? '' };
       } else {
         return null;
       }
@@ -146,6 +149,21 @@ function representativeLabel(row: Transaction) {
   return row.sales_rep_name?.trim() || 'Representative unavailable';
 }
 
+function salesActivityIdentityLines(row: Transaction) {
+  return getDistinctSalesActivityIdentityLines({
+    representativeName: row.effective_sales_rep_name,
+    representativeStatus: row.representative_scope === 'unassigned'
+      ? 'unassigned'
+      : row.effective_sales_rep_name === 'Representative unavailable' ? 'unresolved' : 'assigned',
+    representativeIdentityKey: row.effective_sales_rep_identity_key,
+    creatorName: row.actor,
+    creatorIdentityKey: row.creator_identity_key,
+    modifierName: row.updated_by_name,
+    modifierIdentityKey: row.updated_by_identity_key,
+    hasModifier: Boolean(row.updated_by),
+  });
+}
+
 function TransactionDetailRows({ rows, metric, returnTo, salesActivityDetail = false }: { rows: Transaction[]; metric?: 'cash' | 'quantity' | 'value'; returnTo?: string; salesActivityDetail?: boolean }) {
   const filteredRows = salesActivityDetail ? rows : rows.filter((row) => metric === 'cash' ? row.cash_collected > 0 : row.stock_added > 0);
   if (filteredRows.length === 0) return <EmptyState text="No matching visit records." />;
@@ -157,16 +175,20 @@ function TransactionDetailRows({ rows, metric, returnTo, salesActivityDetail = f
         <p className="font-semibold text-slate-800">{metric === 'cash' ? formatExactCurrency(row.cash_collected_exact ?? String(row.cash_collected)) : metric === 'value' ? formatCurrency(row.stock_added * (row.unit_price ?? 0)) : formatNumber(row.stock_added)}</p>
       </div>
       <p className="mt-1 text-sm text-slate-600">Vendor ID: {row.vendor_id || 'Not available'}{row.secondary_vendor_id ? ` · ${row.secondary_vendor_id}` : ''}</p>
-      <p className="mt-1 text-sm text-slate-600">Sales representative: {representativeLabel(row)}</p>
-      <p className="mt-1 text-sm text-slate-600">Recorded by: {row.actor?.trim() || 'Unknown user'}</p>
-      <p className="mt-1 text-sm text-slate-600">Last modified by: {row.updated_by ? row.updated_by_name?.trim() || 'Unknown user' : 'Not recorded'}</p>
+      {salesActivityDetail
+        ? salesActivityIdentityLines(row).map((identity) => <p key={identity.label} className="mt-1 text-sm text-slate-600">{identity.label}: {identity.value}</p>)
+        : <>
+          <p className="mt-1 text-sm text-slate-600">Sales representative: {representativeLabel(row)}</p>
+          <p className="mt-1 text-sm text-slate-600">Recorded by: {row.actor?.trim() || 'Unknown user'}</p>
+          {row.updated_by ? <p className="mt-1 text-sm text-slate-600">Last modified by: {row.updated_by_name?.trim() || 'Unknown user'}</p> : null}
+        </>}
       {metric === 'cash' ? <>
         {salesActivityDetail ? <>
           <p className="mt-1 text-sm text-slate-600">Expected cash: {formatExactCurrency(row.expected_cash_exact ?? '0.00')}</p>
           <p className="mt-1 text-sm text-slate-600">Cash collected: {formatExactCurrency(row.cash_collected_exact ?? String(row.cash_collected))}</p>
           <p className="mt-1 text-sm text-slate-600">Visit date: {row.date || 'Not available'}</p>
           <p className="mt-1 text-sm text-slate-600">Activity date: {row.effective_sales_activity_date || 'Not available'}</p>
-          <p className="mt-1 text-sm text-slate-600">Cash collection date: {row.cash_collected > 0 ? row.cash_collection_date || 'Not recorded separately; original recorded date used' : 'No cash collected'}</p>
+          {row.cash_collected > 0 ? <p className="mt-1 text-sm text-slate-600">Cash collection date: {row.cash_collection_date && !['', '0000-00-00'].includes(row.cash_collection_date) ? row.cash_collection_date : 'Not recorded separately; original recorded date used'}</p> : null}
         </> : <>
           <p className="mt-1 text-sm text-slate-600">Visit date: {row.date || 'Not available'}</p>
           <p className="mt-1 text-sm text-slate-600">Collection date: {row.effective_cash_collection_date || row.cash_collection_date || row.timestamp?.slice(0, 10) || 'Not available'}</p>
@@ -184,7 +206,7 @@ function TransactionDetailRows({ rows, metric, returnTo, salesActivityDetail = f
 }
 
 function DetailModal({ spec, onClose, returnTo }: { spec: DetailSpec; onClose: () => void; returnTo?: string }) {
-  const transactionFilters = spec.filters ? { startDate: spec.filters.startDate, endDate: spec.filters.endDate, productId: spec.filters.productId, market: spec.filters.location, salesRepId: spec.activityRepresentativeFilter ? undefined : spec.filters.salesRepId, dateBasis: spec.transactionMetric === 'cash' ? 'cash_collection' as const : 'visit' as const, salesActivityDetail: spec.activityRepresentativeFilter ? true : undefined, representativeScope: spec.activityRepresentativeFilter?.scope, activitySalesRepId: spec.activityRepresentativeFilter?.salesRepId } : undefined;
+  const transactionFilters = spec.filters ? { startDate: spec.filters.startDate, endDate: spec.filters.endDate, productId: spec.filters.productId, market: spec.filters.location, salesRepId: spec.activityRepresentativeFilter ? undefined : spec.filters.salesRepId, dateBasis: spec.transactionMetric === 'cash' ? 'cash_collection' as const : 'visit' as const, salesActivityDetail: spec.activityRepresentativeFilter ? true : undefined, representativeScope: spec.activityRepresentativeFilter?.scope, activitySalesRepId: spec.activityRepresentativeFilter?.salesRepId, activityCreatorUserId: spec.activityRepresentativeFilter?.creatorUserId } : undefined;
   const transactions = useTransactionsQuery(transactionFilters, spec.kind === 'transactions');
   const vendors = usePaginatedVendorsQuery({ location: spec.filters?.location, salesRepId: spec.filters?.salesRepId, balance: spec.vendorBalanceFilter }, 1, 1000, spec.kind === 'vendors');
   const balances = useVendorBalancesQuery(spec.kind === 'vendors');
@@ -363,7 +385,7 @@ function SalesRepActivity({ rows, onSelect }: { rows: AdminDashboardSalesRepRow[
   return (
     <div className="mt-5 space-y-3">
       {rows.map((row) => (
-        <article key={row.salesRepId ?? row.salesRepName} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+        <article key={row.representativeFilterId ?? row.salesRepId ?? row.salesRepName} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="font-semibold text-slate-900">{row.salesRepName}</p>
@@ -443,6 +465,7 @@ export function AdminControlCenter() {
     params.delete('salesActivityDetail');
     params.delete('representativeScope');
     params.delete('activitySalesRepId');
+    params.delete('activityCreatorUserId');
     params.set('detail', spec.kind);
     if (spec.vendorStatus) params.set('detailStatus', spec.vendorStatus); else params.delete('detailStatus');
     if (spec.vendorBalanceFilter) params.set('detailBalance', spec.vendorBalanceFilter); else params.delete('detailBalance');
@@ -451,6 +474,7 @@ export function AdminControlCenter() {
       params.set('salesActivityDetail', '1');
       params.set('representativeScope', spec.activityRepresentativeFilter.scope);
       if (spec.activityRepresentativeFilter.scope === 'id') params.set('activitySalesRepId', spec.activityRepresentativeFilter.salesRepId ?? '');
+      if (spec.activityRepresentativeFilter.scope === 'agent_creator') params.set('activityCreatorUserId', spec.activityRepresentativeFilter.creatorUserId ?? '');
     }
     if (spec.kind === 'transactions' && spec.filters?.location && spec.filters.location !== params.get('location')) params.set('detailLocation', spec.filters.location);
     router.replace(`/dashboard?${params.toString()}`, { scroll: false });
@@ -458,13 +482,13 @@ export function AdminControlCenter() {
   function closeDetail() {
     setDetail(null);
     const params = new URLSearchParams(searchParams.toString());
-    ['detail', 'detailStatus', 'detailBalance', 'detailMetric', 'detailLocation', 'detailVendorTypeId', 'salesActivityDetail', 'representativeScope', 'activitySalesRepId'].forEach((key) => params.delete(key));
+    ['detail', 'detailStatus', 'detailBalance', 'detailMetric', 'detailLocation', 'detailVendorTypeId', 'salesActivityDetail', 'representativeScope', 'activitySalesRepId', 'activityCreatorUserId'].forEach((key) => params.delete(key));
     const query = params.toString();
     router.replace(query ? `/dashboard?${query}` : '/dashboard', { scroll: false });
   }
   const openTransactions = (title: string, value: string, transactionMetric: 'cash' | 'quantity' | 'value', extra?: Partial<AdminDashboardFilters>) => openDetail({ title, value, kind: 'transactions', filters: { ...periodFilters, ...extra }, transactionMetric });
   function openSalesRepActivity(row: AdminDashboardSalesRepRow) {
-    const scope = row.salesRepId === undefined ? 'unassigned' as const : 'id' as const;
+    const scope = row.representativeFilterScope;
     openDetail({
       title: `Sales Activity · ${row.salesRepName}`,
       value: formatExactCurrency(row.cashCollected),
@@ -472,7 +496,11 @@ export function AdminControlCenter() {
       kind: 'transactions',
       filters: { ...periodFilters, salesRepId: undefined },
       transactionMetric: 'cash',
-      activityRepresentativeFilter: { scope, salesRepId: scope === 'id' ? row.salesRepId : undefined },
+      activityRepresentativeFilter: {
+        scope,
+        salesRepId: scope === 'id' ? row.representativeFilterId : undefined,
+        creatorUserId: scope === 'agent_creator' ? row.representativeFilterId : undefined,
+      },
     });
   }
   const openSummary = (title: string, value: string, rows: DetailRow[]) => setDetail({ title, value, kind: 'summary', rows });

@@ -12,27 +12,29 @@ function activityParams(scope, salesRepId) {
 }
 
 test('named representative detail filters to the exact representative ID', () => {
-  assert.deepEqual(parseSalesActivityDetailFilter(activityParams('id', 'SR-17')), {
-    where: 'vl.sales_rep_id = :activitySalesRepId', values: { activitySalesRepId: 'SR-17' }, scope: 'id',
-  });
+  const parsed = parseSalesActivityDetailFilter(activityParams('id', 'SR-17'));
+  assert.equal(parsed.values.activitySalesRepId, 'SR-17');
+  assert.match(parsed.where, /CASE[\s\S]*WHEN au\.role = 'agent' THEN au\.sales_rep_id[\s\S]*= :activitySalesRepId/);
 });
 
 test('unassigned representative detail filters only NULL representative assignments', () => {
   assert.deepEqual(parseSalesActivityDetailFilter(activityParams('unassigned')), {
-    where: 'vl.sales_rep_id IS NULL', values: {}, scope: 'unassigned',
+    where: "vl.sales_rep_id IS NULL AND (au.user_id IS NULL OR au.role <> 'agent')", values: {}, scope: 'unassigned',
   });
 });
 
 test('unresolved non-NULL representative IDs remain exact ID filters', () => {
   const id = 'legacy-rep-id';
   const parsed = parseSalesActivityDetailFilter(activityParams('id', id));
-  assert.equal(parsed.where, 'vl.sales_rep_id = :activitySalesRepId');
+  assert.match(parsed.where, /CASE[\s\S]*= :activitySalesRepId/);
   assert.equal(parsed.values.activitySalesRepId, id);
 });
 
 test('missing, malformed and contradictory activity scopes fail closed instead of becoming unfiltered requests', () => {
   assert.throws(() => parseSalesActivityDetailFilter(new URLSearchParams({ salesActivityDetail: '1' })), /representative scope/);
   assert.throws(() => parseSalesActivityDetailFilter(activityParams('id')), /representative ID is required/);
+  const emptyId = activityParams('id', '');
+  assert.throws(() => parseSalesActivityDetailFilter(emptyId), /representative ID is required/);
   const conflicting = activityParams('unassigned');
   conflicting.set('salesRepId', 'SR-17');
   assert.throws(() => parseSalesActivityDetailFilter(conflicting), /cannot include a representative ID/);
@@ -73,9 +75,12 @@ test('activity detail distinguishes assigned, recorded-by and last-modified iden
   assert.match(route, /AS updated_by_name/);
   assert.match(api, /actor: log\.actor/);
   assert.match(api, /updated_by_name: log\.updated_by_name/);
+  assert.match(route, /au\.role AS creator_role, au\.sales_rep_id AS creator_sales_rep_id/);
+  assert.match(route, /modified_by_user\.role AS updated_by_role/);
+  assert.match(ui, /getDistinctSalesActivityIdentityLines/);
   assert.match(ui, /Sales representative: \{representativeLabel\(row\)\}/);
-  assert.match(ui, /Recorded by: \{row\.actor\?\.trim\(\) \|\| 'Unknown user'\}/);
-  assert.match(ui, /Last modified by: \{row\.updated_by \? row\.updated_by_name\?\.trim\(\) \|\| 'Unknown user' : 'Not recorded'\}/);
+  assert.match(ui, /hasModifier: Boolean\(row\.updated_by\)/);
+  assert.match(ui, /\{identity\.label\}: \{identity\.value\}/);
 });
 
 test('cash activity UI shows visit date separately from collection date', () => {
@@ -85,7 +90,8 @@ test('cash activity UI shows visit date separately from collection date', () => 
   assert.match(detail, /Collection date: \{row\.effective_cash_collection_date/);
   assert.match(ui, /Cash collected \(effective activity date\)/);
   assert.match(ui, /visits without cash use their Visit date/i);
-  assert.match(ui, /row\.cash_collected > 0 \? row\.cash_collection_date/);
+  assert.match(ui, /row\.cash_collected > 0 \? <p className="mt-1 text-sm text-slate-600">Cash collection date:/);
+  assert.doesNotMatch(ui, /No cash collected<\/p>/);
 });
 
 test('summary retains expected_cash calculation and labels it without implying revenue', () => {
