@@ -745,8 +745,11 @@ export interface Transaction {
   stock_added: number;
   unit_price?: number;
   cash_collected: number;
+  cash_collected_exact?: string;
+  expected_cash_exact?: string;
   cash_collection_date?: string | null;
   effective_cash_collection_date?: string;
+  effective_sales_activity_date?: string;
   cash_collection_date_is_fallback?: boolean;
   closing_stock: number;
   sales_rep: string;

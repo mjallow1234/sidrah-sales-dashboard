@@ -64,8 +64,8 @@ export interface AdminDashboardSalesRepRow {
   visits: number;
   vendorsVisited: number;
   suppliedQuantity: number;
-  suppliedValue: number;
-  cashCollected: number;
+  expectedCash: string;
+  cashCollected: string;
 }
 
 export interface AdminDashboardDeliverySummary {

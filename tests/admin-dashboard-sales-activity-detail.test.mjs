@@ -53,7 +53,7 @@ test('transactions API scopes activity details to administrators and applies act
   assert.match(activityBranch, /filters\.push\(activityDetail\.where\)/);
   assert.match(activityBranch, /COALESCE\(vl\.is_reversed, 0\) = 0/);
   assert.doesNotMatch(route.slice(route.indexOf('const whereClause')), /is_reversed/);
-  assert.match(route, /cashCollectionDateBasis \? 'COALESCE\(vl\.cash_collection_date, DATE\(vl\.timestamp\)\)' : 'vl\.date'/);
+  assert.match(route, /activityDetail\s*\?\s*SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL/);
 });
 
 test('transaction history remains a separate endpoint and still handles historical reversal data', () => {
@@ -83,8 +83,9 @@ test('cash activity UI shows visit date separately from collection date', () => 
   const detail = ui.slice(ui.indexOf('function TransactionDetailRows'), ui.indexOf('function DetailModal'));
   assert.match(detail, /Visit date: \{row\.date/);
   assert.match(detail, /Collection date: \{row\.effective_cash_collection_date/);
-  assert.match(ui, /Cash collected \(collection date\)/);
-  assert.match(ui, /cash collected uses collection date/i);
+  assert.match(ui, /Cash collected \(effective activity date\)/);
+  assert.match(ui, /visits without cash use their Visit date/i);
+  assert.match(ui, /row\.cash_collected > 0 \? row\.cash_collection_date/);
 });
 
 test('summary retains expected_cash calculation and labels it without implying revenue', () => {

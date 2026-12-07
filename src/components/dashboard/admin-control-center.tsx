@@ -75,6 +75,14 @@ function formatCurrency(value: number) {
   return `GMD ${value.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
+function formatExactCurrency(value: string) {
+  const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!match) return `GMD ${value}`;
+  const [, sign, whole, rawFraction = ''] = match;
+  const fraction = rawFraction.length < 2 ? rawFraction.padEnd(2, '0') : rawFraction;
+  return `GMD ${sign}${BigInt(whole).toLocaleString('en-GM')}.${fraction}`;
+}
+
 function formatRecordedAt(value?: string) {
   if (!value) return 'Not available';
   const parsed = new Date(value);
@@ -112,7 +120,7 @@ function detailFromSearchParams(params: { get(name: string): string | null; has(
         return null;
       }
     }
-    return { title: metric === 'cash' ? 'Cash Collected' : metric === 'quantity' ? 'Supplied Quantity' : 'Supplied Value', value: '', valueLabel: activityRepresentativeFilter ? 'Cash collected (collection date)' : undefined, kind: 'transactions', transactionMetric: metric, activityRepresentativeFilter, filters: { startDate: validDateParam(params.get('startDate')) ?? defaults.startDate, endDate: validDateParam(params.get('endDate')) ?? defaults.endDate, productId: params.get('productId') || undefined, location: params.get('detailLocation') || params.get('location') || undefined, salesRepId: activityRepresentativeFilter ? undefined : params.get('salesRepId') || undefined } };
+    return { title: metric === 'cash' ? 'Cash Collected' : metric === 'quantity' ? 'Supplied Quantity' : 'Supplied Value', value: '', valueLabel: activityRepresentativeFilter ? 'Cash collected (effective activity date)' : undefined, kind: 'transactions', transactionMetric: metric, activityRepresentativeFilter, filters: { startDate: validDateParam(params.get('startDate')) ?? defaults.startDate, endDate: validDateParam(params.get('endDate')) ?? defaults.endDate, productId: params.get('productId') || undefined, location: params.get('detailLocation') || params.get('location') || undefined, salesRepId: activityRepresentativeFilter ? undefined : params.get('salesRepId') || undefined } };
   }
   return null;
 }
@@ -138,23 +146,31 @@ function representativeLabel(row: Transaction) {
   return row.sales_rep_name?.trim() || 'Representative unavailable';
 }
 
-function TransactionDetailRows({ rows, metric, returnTo }: { rows: Transaction[]; metric?: 'cash' | 'quantity' | 'value'; returnTo?: string }) {
-  const filteredRows = rows.filter((row) => metric === 'cash' ? row.cash_collected > 0 : row.stock_added > 0);
+function TransactionDetailRows({ rows, metric, returnTo, salesActivityDetail = false }: { rows: Transaction[]; metric?: 'cash' | 'quantity' | 'value'; returnTo?: string; salesActivityDetail?: boolean }) {
+  const filteredRows = salesActivityDetail ? rows : rows.filter((row) => metric === 'cash' ? row.cash_collected > 0 : row.stock_added > 0);
   if (filteredRows.length === 0) return <EmptyState text="No matching visit records." />;
   return <div className="space-y-2">{filteredRows.map((row) => {
     const reversed = Boolean(row.is_reversed);
     return <div key={`${row.visit_id}-${row.product_id}`} className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="font-semibold text-slate-900">{row.vendor_id ? <Link href={vendorHref(row.vendor_id, returnTo)} className="text-sidrah-700 hover:underline">{row.vendor_name || row.vendor_id}</Link> : row.vendor_name || 'Unknown vendor'}</p>
-        <p className="font-semibold text-slate-800">{metric === 'cash' ? formatCurrency(row.cash_collected) : metric === 'value' ? formatCurrency(row.stock_added * (row.unit_price ?? 0)) : formatNumber(row.stock_added)}</p>
+        <p className="font-semibold text-slate-800">{metric === 'cash' ? formatExactCurrency(row.cash_collected_exact ?? String(row.cash_collected)) : metric === 'value' ? formatCurrency(row.stock_added * (row.unit_price ?? 0)) : formatNumber(row.stock_added)}</p>
       </div>
       <p className="mt-1 text-sm text-slate-600">Vendor ID: {row.vendor_id || 'Not available'}{row.secondary_vendor_id ? ` · ${row.secondary_vendor_id}` : ''}</p>
       <p className="mt-1 text-sm text-slate-600">Sales representative: {representativeLabel(row)}</p>
       <p className="mt-1 text-sm text-slate-600">Recorded by: {row.actor?.trim() || 'Unknown user'}</p>
       <p className="mt-1 text-sm text-slate-600">Last modified by: {row.updated_by ? row.updated_by_name?.trim() || 'Unknown user' : 'Not recorded'}</p>
       {metric === 'cash' ? <>
-        <p className="mt-1 text-sm text-slate-600">Visit date: {row.date || 'Not available'}</p>
-        <p className="mt-1 text-sm text-slate-600">Collection date: {row.effective_cash_collection_date || row.cash_collection_date || row.timestamp?.slice(0, 10) || 'Not available'}</p>
+        {salesActivityDetail ? <>
+          <p className="mt-1 text-sm text-slate-600">Expected cash: {formatExactCurrency(row.expected_cash_exact ?? '0.00')}</p>
+          <p className="mt-1 text-sm text-slate-600">Cash collected: {formatExactCurrency(row.cash_collected_exact ?? String(row.cash_collected))}</p>
+          <p className="mt-1 text-sm text-slate-600">Visit date: {row.date || 'Not available'}</p>
+          <p className="mt-1 text-sm text-slate-600">Activity date: {row.effective_sales_activity_date || 'Not available'}</p>
+          <p className="mt-1 text-sm text-slate-600">Cash collection date: {row.cash_collected > 0 ? row.cash_collection_date || 'Not recorded separately; original recorded date used' : 'No cash collected'}</p>
+        </> : <>
+          <p className="mt-1 text-sm text-slate-600">Visit date: {row.date || 'Not available'}</p>
+          <p className="mt-1 text-sm text-slate-600">Collection date: {row.effective_cash_collection_date || row.cash_collection_date || row.timestamp?.slice(0, 10) || 'Not available'}</p>
+        </>}
         <p className="mt-1 text-sm text-slate-600">Recorded at: {formatRecordedAt(row.timestamp)}</p>
       </> : null}
       <div className="mt-3"><span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${reversed ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>{reversed ? 'Reversed' : 'Active'}</span></div>
@@ -178,7 +194,7 @@ function DetailModal({ spec, onClose, returnTo }: { spec: DetailSpec; onClose: (
 
   let body: React.ReactNode;
   if (spec.kind === 'transactions') {
-    body = transactions.isLoading ? <p className="text-sm text-slate-500">Loading records...</p> : <TransactionDetailRows rows={transactions.data ?? []} metric={spec.transactionMetric} returnTo={returnTo} />;
+    body = transactions.isLoading ? <p className="text-sm text-slate-500">Loading records...</p> : <TransactionDetailRows rows={transactions.data ?? []} metric={spec.transactionMetric} returnTo={returnTo} salesActivityDetail={Boolean(spec.activityRepresentativeFilter)} />;
   } else if (spec.kind === 'summary') {
     body = spec.rows?.length ? <div className="space-y-2">{spec.rows.map((row) => { const content = <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 transition hover:border-sidrah-300"><div className="flex items-center justify-between gap-3"><p className="font-semibold text-slate-900">{row.label}</p><p className="font-semibold text-slate-800">{row.value}</p></div>{row.detail ? <p className="mt-1 text-sm text-slate-600">{row.detail}</p> : null}</div>; return row.href ? <Link key={`${row.label}-${row.detail}`} href={row.href} className="block">{content}</Link> : <div key={`${row.label}-${row.detail}`}>{content}</div>; })}</div> : <EmptyState text="No records contribute to this dashboard value." />;
   } else if (spec.kind === 'gallons') {
@@ -358,8 +374,8 @@ function SalesRepActivity({ rows, onSelect }: { rows: AdminDashboardSalesRepRow[
             <div><p className="text-xs uppercase text-slate-500">Visits</p><p className="font-semibold">{formatNumber(row.visits)}</p></div>
             <div><p className="text-xs uppercase text-slate-500">Vendors</p><p className="font-semibold">{formatNumber(row.vendorsVisited)}</p></div>
             <div><p className="text-xs uppercase text-slate-500">Supply</p><p className="font-semibold">{formatNumber(row.suppliedQuantity)}</p></div>
-            <div><p className="text-xs uppercase text-slate-500">Expected cash</p><p className="font-semibold">{formatCurrency(row.suppliedValue)}</p></div>
-            <div><p className="text-xs uppercase text-slate-500">Cash collected</p><p className="font-semibold">{formatCurrency(row.cashCollected)}</p></div>
+            <div><p className="text-xs uppercase text-slate-500">Expected cash</p><p className="font-semibold">{formatExactCurrency(row.expectedCash)}</p></div>
+            <div><p className="text-xs uppercase text-slate-500">Cash collected</p><p className="font-semibold">{formatExactCurrency(row.cashCollected)}</p></div>
           </div>
         </article>
       ))}
@@ -451,8 +467,8 @@ export function AdminControlCenter() {
     const scope = row.salesRepId === undefined ? 'unassigned' as const : 'id' as const;
     openDetail({
       title: `Sales Activity · ${row.salesRepName}`,
-      value: formatCurrency(row.cashCollected),
-      valueLabel: 'Cash collected (collection date)',
+      value: formatExactCurrency(row.cashCollected),
+      valueLabel: 'Cash collected (effective activity date)',
       kind: 'transactions',
       filters: { ...periodFilters, salesRepId: undefined },
       transactionMetric: 'cash',
@@ -593,7 +609,7 @@ export function AdminControlCenter() {
 
             <div className="grid gap-6 xl:grid-cols-[1fr_1fr]">
               <Panel>
-                <div className="flex items-center gap-3"><Users className="h-5 w-5 text-sidrah-600" /><div><p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Who</p><h2 className="mt-1 text-xl font-semibold text-slate-900">Sales Representative Activity</h2><p className="mt-1 text-sm text-slate-500">Visit activity uses Visit dates; cash collected uses collection dates.</p></div></div>
+                <div className="flex items-center gap-3"><Users className="h-5 w-5 text-sidrah-600" /><div><p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Who</p><h2 className="mt-1 text-xl font-semibold text-slate-900">Sales Representative Activity</h2><p className="mt-1 text-sm text-slate-500">Cash activity uses its collection date or original recorded date; visits without cash use their Visit date.</p></div></div>
                 <SalesRepActivity rows={summary.salesReps} onSelect={openSalesRepActivity} />
               </Panel>
 

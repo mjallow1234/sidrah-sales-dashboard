@@ -3,6 +3,7 @@ import { query as dbQuery } from '@/lib/db';
 import { getVerifiedSession, unauthorizedResponse, forbiddenResponse } from '@/lib/session';
 import { isAgentRole, isAdminOrSupervisorRole, isAdminRole } from '@/lib/authorization';
 import { isValidActivityDate, parseSalesActivityDetailFilter } from '@/lib/dashboard/salesActivityDetailFilter.mjs';
+import { SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL, SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL } from '@/lib/dashboard/salesActivityCollectionDate.mjs';
 
 function formatDateValue(value: unknown): string {
   if (value instanceof Date) {
@@ -16,6 +17,11 @@ function formatDateTimeValue(value: unknown): string {
     return value.toISOString();
   }
   return value === null || value === undefined ? '' : String(value);
+}
+
+function hasPositiveDecimal(value: unknown): boolean {
+  const amount = String(value ?? '0').trim();
+  return /^\+?(?:\d+(?:\.\d*)?|\.\d+)$/.test(amount) && /[1-9]/.test(amount);
 }
 
 function mapVisitLogRow(row: any): Record<string, unknown> {
@@ -34,10 +40,14 @@ function mapVisitLogRow(row: any): Record<string, unknown> {
     stock_sold: Number(row.stock_sold) || 0,
     stock_added: Number(row.stock_added) || 0,
     cash_collected: Number(row.cash_collected) || 0,
+    cash_collected_exact: row.cash_collected == null ? '0.00' : String(row.cash_collected),
     cash_collection_date: row.cash_collection_date === null ? undefined : formatDateValue(row.cash_collection_date),
     effective_cash_collection_date: formatDateValue(row.effective_cash_collection_date),
-    cash_collection_date_is_fallback: row.cash_collection_date === null,
+    effective_sales_activity_date: formatDateValue(row.effective_sales_activity_date),
+    cash_collection_date_is_fallback: hasPositiveDecimal(row.cash_collected)
+      && (row.cash_collection_date == null || ['', '0000-00-00'].includes(String(row.cash_collection_date).trim())),
     expected_cash: Number(row.expected_cash) || 0,
+    expected_cash_exact: row.expected_cash == null ? '0.00' : String(row.expected_cash),
     unit_price: Number(row.unit_price) || 0,
     closing_stock: Number(row.closing_stock) || 0,
     payment_method: row.payment_method === null ? '' : String(row.payment_method),
@@ -94,6 +104,11 @@ export async function GET(request: NextRequest) {
       Object.assign(params, activityDetail.values);
       filters.push('COALESCE(vl.is_reversed, 0) = 0');
     }
+    const activityDateExpression = activityDetail
+      ? SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL
+      : cashCollectionDateBasis
+        ? 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp))'
+        : 'vl.date';
 
     if (vendorId) {
       const [[vendorRow]] = await dbQuery<any[]>(
@@ -145,11 +160,11 @@ export async function GET(request: NextRequest) {
       params.payment_method = paymentMethod;
     }
     if (startDate) {
-      filters.push(`${cashCollectionDateBasis ? 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp))' : 'vl.date'} >= :startDate`);
+      filters.push(`${activityDateExpression} >= :startDate`);
       params.startDate = startDate;
     }
     if (endDate) {
-      filters.push(`${cashCollectionDateBasis ? 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp))' : 'vl.date'} <= :endDate`);
+      filters.push(`${activityDateExpression} <= :endDate`);
       params.endDate = endDate;
     }
     if (market) {
@@ -170,9 +185,13 @@ export async function GET(request: NextRequest) {
       .join(' ');
     const whereClause = filters.length > 0 ? `WHERE ${filters.join(' AND ')}` : '';
     const orderBy = cashCollectionDateBasis
-      ? 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp)) DESC, vl.timestamp DESC'
+      ? `${activityDateExpression} DESC, vl.timestamp DESC`
       : 'vl.date DESC, vl.timestamp DESC';
-    const sql = `SELECT vl.*, COALESCE(vl.cash_collection_date, DATE(vl.timestamp)) AS effective_cash_collection_date, vendor_info.vendor_name AS vendor_name, vendor_info.secondary_vendor_id AS secondary_vendor_id, product_info.product_name AS product_name, sr.name AS sales_rep_name, COALESCE(au.name, au.username) AS actor_name, COALESCE(modified_by_user.name, modified_by_user.username) AS updated_by_name, COALESCE(reversal_user.name, reversal_user.username) AS reversed_by_name FROM visit_logs vl ${joinClause} ${whereClause} ORDER BY ${orderBy}`;
+    const selectedCollectionDateExpression = activityDetail
+      ? SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL
+      : 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp))';
+    const selectedActivityDate = activityDetail ? `${activityDateExpression} AS effective_sales_activity_date,` : '';
+    const sql = `SELECT vl.*, ${selectedCollectionDateExpression} AS effective_cash_collection_date, ${selectedActivityDate} vendor_info.vendor_name AS vendor_name, vendor_info.secondary_vendor_id AS secondary_vendor_id, product_info.product_name AS product_name, sr.name AS sales_rep_name, COALESCE(au.name, au.username) AS actor_name, COALESCE(modified_by_user.name, modified_by_user.username) AS updated_by_name, COALESCE(reversal_user.name, reversal_user.username) AS reversed_by_name FROM visit_logs vl ${joinClause} ${whereClause} ORDER BY ${orderBy}`;
     const [rows] = await dbQuery<any[]>(sql, params);
 
     return Response.json({ status: 'success', data: rows.map(mapVisitLogRow) });

@@ -18,6 +18,7 @@ import type {
 } from '@/lib/types/admin-dashboard';
 import type { RepositoryDbClient } from './types';
 import { BaseRepository } from './BaseRepository';
+import { SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL } from '@/lib/dashboard/salesActivityCollectionDate.mjs';
 
 type QueryParams = Record<string, unknown>;
 
@@ -364,50 +365,35 @@ export class AdminDashboardRepository extends BaseRepository {
 
   private async getSalesReps(filters: AdminDashboardFilters): Promise<AdminDashboardSalesRepRow[]> {
     const params: QueryParams = {};
-    const where = this.visitConditions(filters, params).join(' AND ');
-    const [rows] = await this.execute<Array<NumberRow & { salesRepId: string | null; salesRepName: string | null }>>(
+    const where = this.visitConditions(filters, params, 'v', SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL).join(' AND ');
+    const [rows] = await this.execute<Array<{
+      salesRepId: string | null;
+      salesRepName: string | null;
+      visits: number | string;
+      vendorsVisited: number | string;
+      suppliedQuantity: number | string;
+      expectedCash: string | number;
+      cashCollected: string | number;
+    }>>(
       `SELECT
          vl.sales_rep_id AS salesRepId,
          sr.name AS salesRepName,
          COUNT(*) AS visits,
          COUNT(DISTINCT vl.vendor_id) AS vendorsVisited,
          COALESCE(SUM(vl.stock_added), 0) AS suppliedQuantity,
-         COALESCE(SUM(vl.expected_cash), 0) AS suppliedValue
+         CAST(COALESCE(SUM(vl.expected_cash), 0) AS CHAR) AS expectedCash,
+         CAST(COALESCE(SUM(vl.cash_collected), 0) AS CHAR) AS cashCollected
        FROM visit_logs vl
        INNER JOIN vendors v ON v.vendor_id = vl.vendor_id
        LEFT JOIN sales_reps sr ON sr.sales_rep_id = vl.sales_rep_id
        WHERE ${where}
-       GROUP BY vl.sales_rep_id, sr.name`,
+       GROUP BY vl.sales_rep_id, sr.name
+       ORDER BY COALESCE(SUM(vl.cash_collected), 0) DESC, COALESCE(SUM(vl.stock_added), 0) DESC
+       LIMIT 12`,
       params,
     );
 
-    const cashParams: QueryParams = {};
-    const cashWhere = this.visitConditions(filters, cashParams, 'v', 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp))').join(' AND ');
-    const [cashRows] = await this.execute<Array<NumberRow & { salesRepId: string | null; salesRepName: string | null }>>(
-      `SELECT
-         vl.sales_rep_id AS salesRepId,
-         sr.name AS salesRepName,
-         COALESCE(SUM(vl.cash_collected), 0) AS cashCollected
-       FROM visit_logs vl
-       INNER JOIN vendors v ON v.vendor_id = vl.vendor_id
-       LEFT JOIN sales_reps sr ON sr.sales_rep_id = vl.sales_rep_id
-       WHERE ${cashWhere}
-       GROUP BY vl.sales_rep_id, sr.name`,
-      cashParams,
-    );
-
-    const byRep = new Map<string, NumberRow & { salesRepId: string | null; salesRepName: string | null }>();
-    for (const row of rows) {
-      byRep.set(String(row.salesRepId ?? '__unassigned'), { ...row, cashCollected: 0 });
-    }
-    for (const row of cashRows) {
-      const key = String(row.salesRepId ?? '__unassigned');
-      const current = byRep.get(key) ?? { salesRepId: row.salesRepId, salesRepName: row.salesRepName, visits: 0, vendorsVisited: 0, suppliedQuantity: 0, suppliedValue: 0, cashCollected: 0 };
-      current.cashCollected = toNumber(row.cashCollected);
-      byRep.set(key, current);
-    }
-
-    return [...byRep.values()].sort((left, right) => toNumber(right.cashCollected) - toNumber(left.cashCollected) || toNumber(right.suppliedQuantity) - toNumber(left.suppliedQuantity)).slice(0, 12).map((row) => {
+    return rows.map((row) => {
       const hasSalesRepId = row.salesRepId !== null && row.salesRepId !== undefined;
       const resolvedName = String(row.salesRepName ?? '').trim();
       return {
@@ -417,8 +403,8 @@ export class AdminDashboardRepository extends BaseRepository {
         visits: toNumber(row.visits),
         vendorsVisited: toNumber(row.vendorsVisited),
         suppliedQuantity: toNumber(row.suppliedQuantity),
-        suppliedValue: toNumber(row.suppliedValue),
-        cashCollected: toNumber(row.cashCollected),
+        expectedCash: String(row.expectedCash ?? '0.00'),
+        cashCollected: String(row.cashCollected ?? '0.00'),
       };
     });
   }

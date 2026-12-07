@@ -15,7 +15,7 @@ test('visit form captures a separate actual cash collection date', () => {
 test('visit persistence keeps the recording timestamp and cash collection date separate', () => {
   const service = read('src/services/visitService.ts');
   const repository = read('src/repositories/VisitRepository.ts');
-  assert.match(service, /const nowDateTime = getDateTimeString\(now\)/);
+  assert.match(service, /let nowDateTime = getDateTimeString\(now\)/);
   assert.match(service, /cashCollectionDate/);
   assert.match(repository, /cash_collection_date/);
   assert.match(repository, /timestamp/);
