@@ -10,6 +10,39 @@ export interface SecondaryIdCorrection {
   proposed_secondary_vendor_id: string;
 }
 
+export interface BulkVendorAssignmentFilters {
+  location?: string;
+  vendor_type_id?: string;
+  status?: string;
+  acquired_by?: string;
+  sales_rep_id?: string;
+  search?: string;
+}
+
+export interface BulkVendorAssignmentVendor {
+  vendor_id: string;
+  vendor_name: string;
+  previous_sales_rep_id: string | null;
+  previous_sales_rep_name: string | null;
+  new_sales_rep_id: string | null;
+  new_sales_rep_name: string | null;
+}
+
+export interface BulkVendorAssignmentPayload {
+  vendor_ids?: string[];
+  select_all_matching?: boolean;
+  filters?: BulkVendorAssignmentFilters;
+  sales_rep_id: string | null;
+  preview?: boolean;
+}
+
+export async function bulkAssignVendors(payload: BulkVendorAssignmentPayload): Promise<BulkVendorAssignmentVendor[]> {
+  const response = await fetch('/api/vendors/bulk-assign', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const json = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(json?.message || 'Unable to assign vendors.');
+  return json?.data ?? [];
+}
+
 export async function previewSecondaryIdCorrections(): Promise<SecondaryIdCorrection[]> {
   const response = await fetch('/api/vendors/secondary-id-corrections');
   if (!response.ok) throw new Error('Unable to audit secondary IDs.');
@@ -58,7 +91,7 @@ export async function fetchVendors(params?: { salesRepId?: string; sales_rep_id?
   return [...vendors].sort((a, b) => a.vendor_name.localeCompare(b.vendor_name, undefined, { sensitivity: 'base' }));
 }
 
-export async function fetchPaginatedVendors(params?: { salesRepId?: string; sales_rep_id?: string; status?: string; search?: string; location?: string; vendorTypeId?: string; page?: number; pageSize?: number }): Promise<{ status: string; data: { items: Vendor[]; totalCount: number; page: number; pageSize: number } }> {
+export async function fetchPaginatedVendors(params?: { salesRepId?: string; sales_rep_id?: string; status?: string; search?: string; location?: string; vendorTypeId?: string; acquiredBy?: string; page?: number; pageSize?: number }): Promise<{ status: string; data: { items: Vendor[]; totalCount: number; page: number; pageSize: number } }> {
   const query = buildQueryString({
     salesRepId: params?.salesRepId,
     sales_rep_id: params?.sales_rep_id,
@@ -66,6 +99,7 @@ export async function fetchPaginatedVendors(params?: { salesRepId?: string; sale
     search: params?.search,
     location: params?.location,
     vendorTypeId: params?.vendorTypeId,
+    acquiredBy: params?.acquiredBy,
     page: params?.page,
     pageSize: params?.pageSize,
   });

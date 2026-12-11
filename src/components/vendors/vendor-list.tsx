@@ -4,10 +4,13 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { SearchBar } from '@/components/ui/search-bar';
-import { useAuthQuery, useCorrectSecondaryIdsMutation, usePaginatedVendorsQuery, usePreviewSecondaryIdCorrectionsMutation, useVendorStatisticsQuery } from '@/lib/hooks/queries';
+import { useAuthQuery, useCorrectSecondaryIdsMutation, usePaginatedVendorsQuery, usePreviewSecondaryIdCorrectionsMutation, useSalesRepsQuery, useVendorStatisticsQuery } from '@/lib/hooks/queries';
 import type { SecondaryIdCorrection } from '@/lib/api/vendors';
 import type { Vendor } from '@/lib/types';
 import { vendorHref } from '@/lib/navigation/vendorNavigation';
+import { BulkVendorAssignment } from './bulk-vendor-assignment';
+import { useAcquiredByAgentsQuery, useVendorTypesQuery } from '@/lib/hooks/vendorManagementQueries';
+import { VendorFilterCards } from './vendor-filter-cards';
 
 interface PaginatedResult<T> {
   status: string;
@@ -27,6 +30,10 @@ export function VendorList() {
   const statistics = useVendorStatisticsQuery(isAdmin);
   const previewMutation = usePreviewSecondaryIdCorrectionsMutation();
   const correctMutation = useCorrectSecondaryIdsMutation();
+  const salesRepsQuery = useSalesRepsQuery(isAdmin);
+  const acquiredByQuery = useAcquiredByAgentsQuery(isAdmin);
+  const vendorTypesQuery = useVendorTypesQuery(isAdmin);
+  const [openFilter, setOpenFilter] = useState<string | null>(null);
   const [corrections, setCorrections] = useState<SecondaryIdCorrection[] | null>(null);
   const pathname = usePathname();
   const router = useRouter();
@@ -65,7 +72,9 @@ export function VendorList() {
   const salesRepId = searchParams.get('salesRepId') || undefined;
   const balance = searchParams.get('balance') || undefined;
   const statusFilter = searchParams.get('status') || undefined;
-  const { data, isLoading, isError } = usePaginatedVendorsQuery({ search: appliedSearch, location, salesRepId, balance, status: statusFilter }, page, PAGE_SIZE);
+  const acquiredByFilter = searchParams.get('acquiredBy') || undefined;
+  const vendorTypeFilter = searchParams.get('vendorTypeId') || undefined;
+  const { data, isLoading, isError } = usePaginatedVendorsQuery({ search: appliedSearch, location, salesRepId, balance, status: statusFilter, acquiredBy: acquiredByFilter, vendorTypeId: vendorTypeFilter }, page, PAGE_SIZE);
 
   const vendors = useMemo(() => {
     if (!data?.data?.items) return [] as Vendor[];
@@ -90,6 +99,19 @@ export function VendorList() {
     if (value) params.set('status', value); else params.delete('status');
     params.delete('page');
     router.replace(params.toString() ? `${pathname}?${params.toString()}` : pathname, { scroll: false });
+    setOpenFilter(null);
+  };
+  const changeFilter = (key: string, value: string) => {
+    const params = new URLSearchParams(searchParamsString);
+    if (value) params.set(key, value); else params.delete(key);
+    params.delete('page');
+    router.replace(params.toString() ? `${pathname}?${params.toString()}` : pathname, { scroll: false });
+    setOpenFilter(null);
+  };
+  const resetFilters = () => {
+    router.replace(pathname, { scroll: false });
+    setSearchInput('');
+    setOpenFilter(null);
   };
 
   const inspectSecondaryIds = () => previewMutation.mutate(undefined, { onSuccess: setCorrections });
@@ -100,9 +122,9 @@ export function VendorList() {
         <section aria-label="Vendor management actions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-slate-600">Administrator tools</p>
-            <button type="button" onClick={inspectSecondaryIds} disabled={previewMutation.isPending} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-900 disabled:opacity-50">
+            <div className="flex flex-wrap gap-2"><BulkVendorAssignment /><button type="button" onClick={inspectSecondaryIds} disabled={previewMutation.isPending} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-900 disabled:opacity-50">
               {previewMutation.isPending ? 'Checking secondary IDs…' : 'Correct Secondary IDs'}
-            </button>
+            </button></div>
           </div>
           {previewMutation.isError ? <p role="alert" className="rounded-2xl bg-rose-50 p-3 text-sm text-rose-700">{previewMutation.error.message}</p> : null}
           {corrections ? <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
@@ -136,16 +158,7 @@ export function VendorList() {
         </section>
       ) : null}
       <SearchBar value={searchInput} placeholder="Search by ID, name, phone, or location" onChange={(event) => handleSearchChange(event.target.value)} />
-      {isAdmin ? (
-        <label className="block text-sm font-medium text-slate-700">
-          Vendor status
-          <select value={statusFilter ?? ''} onChange={(event) => changeStatus(event.target.value)} className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none sm:max-w-xs">
-            <option value="">All</option>
-            <option value="active">Active</option>
-            <option value="inactive">Inactive</option>
-          </select>
-        </label>
-      ) : null}
+      {isAdmin ? <VendorFilterCards status={statusFilter} location={location} vendorTypeId={vendorTypeFilter} vendorTypeName={vendorTypesQuery.data?.find((item) => item.vendor_type_id === vendorTypeFilter)?.name} acquiredBy={acquiredByFilter} acquiredByName={acquiredByQuery.data?.find((item) => item.acquired_by_id === acquiredByFilter)?.name} salesRepId={salesRepId} salesRepName={salesRepsQuery.data?.find((item) => item.sales_rep_id === salesRepId)?.name} vendorTypes={(vendorTypesQuery.data ?? []).map((item) => ({ value: item.vendor_type_id, label: item.name }))} acquiredByOptions={(acquiredByQuery.data ?? []).map((item) => ({ value: item.acquired_by_id, label: item.name }))} salesRepOptions={(salesRepsQuery.data ?? []).map((item) => ({ value: item.sales_rep_id, label: item.name }))} onChange={changeFilter} onReset={resetFilters} /> : null}
       {isLoading ? (
         <div className="rounded-3xl border border-slate-200 bg-white p-4 text-slate-500">Loading vendors…</div>
       ) : isError ? (

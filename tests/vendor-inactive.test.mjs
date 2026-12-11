@@ -6,9 +6,11 @@ const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), '
 
 test('Vendors page provides All, Active, and Inactive filters with status indicators', () => {
   const list = read('src/components/vendors/vendor-list.tsx');
-  assert.match(list, /<option value="">All<\/option>/);
-  assert.match(list, /<option value="active">Active<\/option>/);
-  assert.match(list, /<option value="inactive">Inactive<\/option>/);
+  const filters = read('src/components/vendors/vendor-filter-cards.tsx');
+  assert.match(list, /VendorFilterCards/);
+  assert.match(filters, /value: '', label: 'All'/);
+  assert.match(filters, /value: 'active', label: 'Active'/);
+  assert.match(filters, /value: 'inactive', label: 'Inactive'/);
   assert.match(list, /bg-emerald-500/);
   assert.match(list, /bg-rose-500/);
 });

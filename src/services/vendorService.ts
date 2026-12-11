@@ -397,3 +397,108 @@ export async function updateVendor(
     return assignmentIssue ? { ...updated, secondary_vendor_id_assignment_issue: assignmentIssue } : updated;
   });
 }
+
+export interface BulkVendorAssignmentFilters {
+  location?: string;
+  vendor_type_id?: string;
+  status?: string;
+  acquired_by?: string;
+  sales_rep_id?: string;
+  search?: string;
+}
+
+export interface BulkVendorAssignmentInput {
+  vendor_ids?: string[];
+  select_all_matching?: boolean;
+  filters?: BulkVendorAssignmentFilters;
+  sales_rep_id: string | null;
+  actor_user_id: string;
+}
+
+export interface BulkVendorAssignmentVendor {
+  vendor_id: string;
+  vendor_name: string;
+  previous_sales_rep_id: string | null;
+  previous_sales_rep_name: string | null;
+  new_sales_rep_id: string | null;
+  new_sales_rep_name: string | null;
+}
+
+function bulkAssignmentWhere(filters: BulkVendorAssignmentFilters = {}, ids?: string[]) {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  if (ids?.length) {
+    clauses.push(`v.vendor_id IN (${ids.map(() => '?').join(',')})`);
+    params.push(...ids);
+  }
+  if (filters.location?.trim()) { clauses.push("COALESCE(NULLIF(TRIM(v.location), ''), 'Unknown location') = ?"); params.push(filters.location.trim()); }
+  if (filters.vendor_type_id?.trim()) { clauses.push('v.vendor_type_id = ?'); params.push(filters.vendor_type_id.trim()); }
+  if (filters.status?.trim()) { clauses.push('v.status = ?'); params.push(filters.status.trim()); }
+  if (filters.acquired_by?.trim()) { clauses.push('v.acquired_by = ?'); params.push(filters.acquired_by.trim()); }
+  if (filters.sales_rep_id?.trim()) { clauses.push('v.sales_rep_id = ?'); params.push(filters.sales_rep_id.trim()); }
+  if (filters.search?.trim()) {
+    const search = `%${filters.search.trim()}%`;
+    clauses.push('(v.vendor_id LIKE ? OR v.secondary_vendor_id LIKE ? OR v.vendor_name LIKE ? OR v.phone LIKE ? OR v.location LIKE ?)');
+    params.push(search, search, search, search, search);
+  }
+  return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+}
+
+async function findBulkAssignmentVendors(connection: any, input: BulkVendorAssignmentInput, lock = false): Promise<BulkVendorAssignmentVendor[]> {
+  const ids = input.select_all_matching ? undefined : (input.vendor_ids ?? []);
+  const built = bulkAssignmentWhere(input.filters, ids);
+  const [rows] = await connection.execute(
+    `SELECT v.vendor_id, v.vendor_name, v.sales_rep_id AS previous_sales_rep_id,
+            old_rep.name AS previous_sales_rep_name, new_rep.name AS new_sales_rep_name
+       FROM vendors v
+       LEFT JOIN sales_reps old_rep ON old_rep.sales_rep_id = v.sales_rep_id
+       LEFT JOIN sales_reps new_rep ON new_rep.sales_rep_id = ?
+       ${built.where}
+       ORDER BY v.vendor_id ASC${lock ? ' FOR UPDATE' : ''}`,
+    [input.sales_rep_id, ...built.params],
+  );
+  return (rows as any[]).map((row) => ({
+    vendor_id: String(row.vendor_id),
+    vendor_name: String(row.vendor_name),
+    previous_sales_rep_id: row.previous_sales_rep_id == null ? null : String(row.previous_sales_rep_id),
+    previous_sales_rep_name: row.previous_sales_rep_name == null ? null : String(row.previous_sales_rep_name),
+    new_sales_rep_id: input.sales_rep_id,
+    new_sales_rep_name: row.new_sales_rep_name == null ? null : String(row.new_sales_rep_name),
+  }));
+}
+
+export async function previewBulkVendorAssignment(input: Omit<BulkVendorAssignmentInput, 'actor_user_id'>) {
+  const target = input.sales_rep_id;
+  if (target) {
+    const [rows] = await getPool().execute('SELECT sales_rep_id FROM sales_reps WHERE sales_rep_id = ? AND status = \'active\' LIMIT 1', [target]);
+    if (!(rows as any[]).length) throw new ValidationError('Select an active receiving sales agent.');
+  }
+  return transaction(async (connection) => findBulkAssignmentVendors(connection, { ...input, actor_user_id: '' }));
+}
+
+export async function bulkAssignVendors(input: BulkVendorAssignmentInput): Promise<BulkVendorAssignmentVendor[]> {
+  if (!input.actor_user_id) throw new ValidationError('An authenticated administrator is required.');
+  if (!input.select_all_matching && !(input.vendor_ids?.length)) throw new ValidationError('Select at least one vendor.');
+  if (input.sales_rep_id) {
+    const [rows] = await getPool().execute('SELECT sales_rep_id FROM sales_reps WHERE sales_rep_id = ? AND status = \'active\' LIMIT 1', [input.sales_rep_id]);
+    if (!(rows as any[]).length) throw new ValidationError('Select an active receiving sales agent.');
+  }
+  return transaction(async (connection) => {
+    const vendors = await findBulkAssignmentVendors(connection, input, true);
+    if (!vendors.length) throw new ValidationError('No matching vendors were found.');
+    const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const ids = vendors.map((vendor) => vendor.vendor_id);
+    await connection.execute(
+      `UPDATE vendors SET sales_rep_id = ?, assigned_date = ?, assigned_by = ?, last_updated = ?, updated_by = ?
+       WHERE vendor_id IN (${ids.map(() => '?').join(',')})`,
+      [input.sales_rep_id, now.slice(0, 10), input.actor_user_id, now, input.actor_user_id, ...ids],
+    );
+    const auditId = `BVA_${randomUUID().replace(/-/g, '').slice(0, 27)}`;
+    await connection.execute(
+      `INSERT INTO transaction_journal (transaction_id, timestamp, endpoint, stage, status, payload, completed, actor, duration_ms)
+       VALUES (?, ?, ?, ?, 'success', ?, TRUE, ?, 0)`,
+      [auditId, now, '/api/vendors/bulk-assign', 'bulk_assignment', JSON.stringify({ vendors, filters: input.filters ?? {}, select_all_matching: Boolean(input.select_all_matching) }), input.actor_user_id],
+    );
+    return vendors;
+  });
+}

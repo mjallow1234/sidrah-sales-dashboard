@@ -82,6 +82,7 @@ export async function GET(request: NextRequest) {
     const search = query.get('search');
     const location = query.get('location');
     const vendorTypeId = query.get('vendorTypeId') || query.get('vendor_type_id');
+    const acquiredBy = query.get('acquiredBy') || query.get('acquired_by');
     const page = parsePositiveInt(query.get('page'));
     const pageSize = parsePositiveInt(query.get('pageSize'));
 
@@ -115,6 +116,10 @@ export async function GET(request: NextRequest) {
     if (vendorTypeId && String(vendorTypeId).trim() !== '') {
       filters.push('v.vendor_type_id = :vendor_type_id');
       params.vendor_type_id = String(vendorTypeId).trim();
+    }
+    if (acquiredBy && String(acquiredBy).trim() !== '') {
+      filters.push('v.acquired_by = :acquired_by');
+      params.acquired_by = String(acquiredBy).trim();
     }
 
     if (search && String(search).trim() !== '') {
