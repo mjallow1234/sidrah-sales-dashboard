@@ -12,6 +12,7 @@ import { ConflictError, NotFoundError, ServiceError, ValidationError } from './e
 import { multiplyDecimalByInteger } from '@/lib/reporting/financialDecimal.mjs';
 import { nonNegativeInteger } from '@/lib/visitSupplyInput.mjs';
 import { lockReturnableSourceGate, recordVisitObligations } from '@/services/returnableItemsService';
+import { assertAgentCanOperateVendor } from '@/services/vendorAccess';
 
 export interface CreateSupplyPayload {
   vendor_id: string;
@@ -306,12 +307,13 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
       }
 
       const [vendorRows] = await connection.execute<any[]>(
-        'SELECT vendor_id FROM vendors WHERE vendor_id = ? LIMIT 1',
+        'SELECT vendor_id, sales_rep_id FROM vendors WHERE vendor_id = ? LIMIT 1 FOR UPDATE',
         [vendorId],
       );
       if (vendorRows.length === 0) {
         throw new NotFoundError('Vendor', vendorId);
       }
+      assertAgentCanOperateVendor({ actorRole: payload.actor_role, actorSalesRepId: payload.actor_sales_rep_id, vendorSalesRepId: vendorRows[0].sales_rep_id });
 
       const [productRows] = await connection.execute<any[]>(
         'SELECT product_id, default_unit_price FROM products WHERE product_id = ? LIMIT 1 FOR UPDATE',

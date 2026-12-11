@@ -33,7 +33,8 @@ export function useVendorsQuery(filters?: { salesRepId?: string; sales_rep_id?: 
     queryKey: ['vendors', filters],
     queryFn: () => fetchVendors(filters),
     staleTime: 5 * 60 * 1000,
-    refetchOnWindowFocus: false,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   });
 }
 

@@ -1,12 +1,13 @@
 'use client';
 
 import { VisitForm } from '@/components/forms/visit-form';
-import { useVendorsQuery } from '@/lib/hooks/queries';
+import { useAuthQuery, useVendorsQuery } from '@/lib/hooks/queries';
 
 export function VisitShell() {
   const { data: vendors, isLoading, isError } = useVendorsQuery({ status: 'active' });
+  const auth = useAuthQuery();
 
-  if (isLoading) {
+  if (isLoading || auth.isLoading) {
     return (
       <div className="rounded-3xl border border-slate-200 bg-white p-6 text-slate-600 shadow-soft">
         Loading vendor list…
@@ -22,5 +23,9 @@ export function VisitShell() {
     );
   }
 
-  return <VisitForm vendors={vendors ?? []} />;
+  const visibleVendors = auth.data?.role === 'agent'
+    ? (vendors ?? []).filter((vendor) => !vendor.sales_rep_id || vendor.sales_rep_id === auth.data?.sales_rep_id)
+    : (vendors ?? []);
+
+  return <VisitForm vendors={visibleVendors} />;
 }

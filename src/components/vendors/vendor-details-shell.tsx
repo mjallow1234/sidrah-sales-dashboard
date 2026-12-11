@@ -12,6 +12,7 @@ import { useSearchParams } from 'next/navigation';
 import { getSafeReturnTo } from '@/lib/navigation/vendorNavigation';
 import { calculateVendorProductAccounts } from '@/lib/reporting/vendorProductBalances';
 import { cleanPhoneDisplay } from '@/lib/phoneNormalization';
+import { agentCanOperateVendor } from '@/services/vendorAccess';
 
 interface VendorDetailsShellProps {
   vendorId: string;
@@ -31,6 +32,8 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     isLoading: vendorLoading,
     isError: vendorError,
   } = useVendorQuery(vendorId);
+  const canOperateVendor = agentCanOperateVendor({ role: session?.role, salesRepId: session?.sales_rep_id, vendorSalesRepId: vendor?.sales_rep_id });
+  const assignedToOtherAgent = session?.role === 'agent' && Boolean(vendor?.sales_rep_id) && vendor?.sales_rep_id !== session.sales_rep_id;
   const {
     data: vendorInventory,
     isLoading: vendorInventoryLoading,
@@ -145,6 +148,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
               <p className="mt-1 text-sm text-slate-600">Vendor Type: {vendor.vendor_type_name || 'Not specified'}</p>
               <p className="mt-1 text-sm text-slate-600">Status: {vendor.status_name || vendor.status}</p>
               <p className="mt-1 text-sm text-slate-600">Created By: {vendor.created_by_name || vendor.created_by || 'Not recorded'} · Created On: {vendor.date_created || 'Not recorded'}</p>
+              {assignedToOtherAgent ? <p className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Read-only vendor: assigned to {vendor.sales_rep_name || vendor.sales_rep_id || 'another sales agent'}.</p> : null}
             </div>
             {canEditVendor ? (
               <Link
@@ -213,7 +217,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
           <p className="mt-3 text-xs text-slate-500">Legacy/opening quantity is shown only where it can be derived from the existing inventory and transaction records.</p>
         </section>
 
-        <VendorLocationPanel vendorId={vendorId} />
+        <VendorLocationPanel vendorId={vendorId} canOperate={canOperateVendor} />
 
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-soft">
           <div className="flex items-center justify-between gap-4">
@@ -233,14 +237,14 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             <div className="rounded-3xl border border-slate-200 bg-slate-50 p-6 text-sm text-slate-700">
               <p className="font-semibold text-slate-900">This vendor has not received any stock yet. Supply stock to begin tracking their obligation.</p>
               <p className="mt-2">Current stock is 0 until a VendorInventory record exists.</p>
-              <div className="mt-4">
+              {canOperateVendor ? <div className="mt-4">
                 <a
                   href={`/supply?vendorId=${vendor.vendor_id}`}
                   className="inline-flex rounded-3xl bg-sidrah-500 px-5 py-3 text-sm font-semibold text-white shadow-sm hover:bg-sidrah-600"
                 >
                   Supply Stock
                 </a>
-              </div>
+              </div> : null}
             </div>
           ) : null}
 
@@ -338,7 +342,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
           <div className="mt-6">
             <TransactionTable
               transactions={transactions ?? []}
-              enableAgentReversal={session?.role === 'agent'}
+              enableAgentReversal={session?.role === 'agent' && canOperateVendor}
               currentSalesRepId={session?.sales_rep_id}
               canAdministrativeReversal={canEditVendor}
               onReversed={() => { void refetchTransactions(); }}

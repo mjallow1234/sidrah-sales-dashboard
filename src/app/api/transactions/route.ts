@@ -154,17 +154,6 @@ export async function GET(request: NextRequest) {
         return Response.json({ status: 'success', data: [] });
       }
 
-      const assignedSalesRepId = vendorRow.sales_rep_id as string | null;
-      if (assignedSalesRepId) {
-        if (!session) {
-          return unauthorizedResponse();
-        }
-
-        if (!isAdminOrSupervisorRole(session.role) && !(isAgentRole(session.role) && session.sales_rep_id === assignedSalesRepId)) {
-          return forbiddenResponse();
-        }
-      }
-
       filters.push('vl.vendor_id = :vendor_id');
       params.vendor_id = vendorId;
     }

@@ -6,10 +6,10 @@ import { useAuthQuery } from '@/lib/hooks/queries';
 import { useSubmitVendorLocationMutation, useVendorLocationQuery } from '@/lib/hooks/vendorLocationQueries';
 import { isAdminOrSupervisorRole, isAgentRole } from '@/lib/authorization';
 
-export function VendorLocationPanel({ vendorId }: { vendorId: string }) {
+export function VendorLocationPanel({ vendorId, canOperate = true }: { vendorId: string; canOperate?: boolean }) {
   const auth = useAuthQuery();
   const role = auth.data?.role;
-  const canUse = isAgentRole(role) || isAdminOrSupervisorRole(role);
+  const canUse = canOperate && (isAgentRole(role) || isAdminOrSupervisorRole(role));
   const location = useVendorLocationQuery(vendorId, canUse);
   const submit = useSubmitVendorLocationMutation();
   const [message, setMessage] = useState<string | null>(null);

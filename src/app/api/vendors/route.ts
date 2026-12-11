@@ -43,7 +43,8 @@ function mapVendorRow(row: any): Vendor {
     location_updated_at: row.location_updated_at === null || row.location_updated_at === undefined ? null : formatDateTimeValue(row.location_updated_at),
     location_updated_by: row.location_updated_by === null || row.location_updated_by === undefined ? null : String(row.location_updated_by),
     location_updated_by_name: row.location_updated_by_name === null || row.location_updated_by_name === undefined ? undefined : String(row.location_updated_by_name),
-    sales_rep: undefined,
+    sales_rep: row.sales_rep_name === null || row.sales_rep_name === undefined ? undefined : String(row.sales_rep_name),
+    sales_rep_name: row.sales_rep_name === null || row.sales_rep_name === undefined ? undefined : String(row.sales_rep_name),
     sales_rep_id: row.sales_rep_id === null ? undefined : String(row.sales_rep_id),
     acquired_by: row.acquired_by === null ? undefined : String(row.acquired_by),
     acquired_by_name: row.acquired_by_name === null || row.acquired_by_name === undefined ? undefined : String(row.acquired_by_name),
@@ -86,16 +87,7 @@ export async function GET(request: NextRequest) {
     const page = parsePositiveInt(query.get('page'));
     const pageSize = parsePositiveInt(query.get('pageSize'));
 
-    if (isAgentRole(session.role) && (status === 'active' || status === 'inactive')) {
-      return forbiddenResponse();
-    }
-
-    if (isAgentRole(session.role)) {
-      if (session.sales_rep_id) {
-        filters.push('(v.sales_rep_id IS NULL OR v.sales_rep_id = :session_sales_rep_id)');
-        params.session_sales_rep_id = session.sales_rep_id;
-      }
-    } else if (salesRepId) {
+    if (!isAgentRole(session.role) && salesRepId) {
       filters.push('v.sales_rep_id = :sales_rep_id');
       params.sales_rep_id = salesRepId;
     }
@@ -134,8 +126,9 @@ export async function GET(request: NextRequest) {
     const [countRows] = await dbQuery<{ total: number }[]>(countSql, params);
     const total = countRows.length > 0 ? Number(countRows[0].total) : 0;
 
-    let sql = `SELECT v.vendor_id, v.secondary_vendor_id, v.vendor_name, v.phone, v.location, v.location_latitude, v.location_longitude, v.location_updated_at, v.location_updated_by, location_user.name AS location_updated_by_name, v.sales_rep_id, v.acquired_by, acquired_name.name AS acquired_by_name, v.vendor_type_id, vt.name AS vendor_type_name, v.assigned_date, v.assigned_by, v.date_created, v.last_updated, v.status, vs.name AS status_name, v.created_by, creator_user.name AS created_by_name, v.updated_by, latest_visit.latest_visit_date AS last_visit_date
+    let sql = `SELECT v.vendor_id, v.secondary_vendor_id, v.vendor_name, v.phone, v.location, v.location_latitude, v.location_longitude, v.location_updated_at, v.location_updated_by, location_user.name AS location_updated_by_name, v.sales_rep_id, sales_rep.name AS sales_rep_name, v.acquired_by, acquired_name.name AS acquired_by_name, v.vendor_type_id, vt.name AS vendor_type_name, v.assigned_date, v.assigned_by, v.date_created, v.last_updated, v.status, vs.name AS status_name, v.created_by, creator_user.name AS created_by_name, v.updated_by, latest_visit.latest_visit_date AS last_visit_date
       FROM vendors v LEFT JOIN acquired_by_names acquired_name ON acquired_name.acquired_by_id = v.acquired_by
+      LEFT JOIN sales_reps sales_rep ON sales_rep.sales_rep_id = v.sales_rep_id
       LEFT JOIN vendor_types vt ON vt.vendor_type_id = v.vendor_type_id
       LEFT JOIN vendor_statuses vs ON vs.status_id = v.status
       LEFT JOIN app_users location_user ON location_user.user_id = v.location_updated_by

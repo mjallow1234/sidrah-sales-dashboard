@@ -12,6 +12,7 @@ import { isAgentRole } from '@/lib/authorization';
 import { multiplyDecimalByInteger } from '@/lib/reporting/financialDecimal.mjs';
 import { nonNegativeInteger, nonNegativeMoney, requiredText } from '@/lib/visitSupplyInput.mjs';
 import { lockReturnableSourceGate, recordVisitObligations } from '@/services/returnableItemsService';
+import { assertAgentCanOperateVendor } from '@/services/vendorAccess';
 
 export interface CreateVisitPayload {
   vendor_id: string;
@@ -275,9 +276,9 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
     await createJournalEntry('reservation', 'success', false);
 
     const [vendorRows] = (await connection.execute(
-      'SELECT status FROM vendors WHERE vendor_id = ? FOR UPDATE',
+      'SELECT status, sales_rep_id FROM vendors WHERE vendor_id = ? FOR UPDATE',
       [vendorId]
-    )) as [{ status?: string }[], unknown];
+    )) as [{ status?: string; sales_rep_id?: string | null }[], unknown];
     if (vendorRows.length === 0) {
       await journalRepo.create({
         transaction_id: transactionId,
@@ -296,6 +297,7 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       });
       throw new HttpError(400, 'Invalid vendor_id.');
     }
+    assertAgentCanOperateVendor({ actorRole: payload.actor_role, actorSalesRepId: payload.actor_sales_rep_id, vendorSalesRepId: vendorRows[0].sales_rep_id });
     if (String(vendorRows[0].status ?? '').toLowerCase() === 'inactive') {
       await journalRepo.create({
         transaction_id: transactionId,

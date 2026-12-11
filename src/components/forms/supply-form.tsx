@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
-import { useCreateSupplyMutation, useProductsQuery, useVendorsQuery } from '@/lib/hooks/queries';
+import { useAuthQuery, useCreateSupplyMutation, useProductsQuery, useVendorsQuery } from '@/lib/hooks/queries';
 import type { Vendor, Product } from '@/lib/types';
 
 interface SupplyFormProps {
@@ -14,6 +14,7 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const vendorQuery = useVendorsQuery();
+  const authQuery = useAuthQuery();
   const productQuery = useProductsQuery();
   const vendorIdFromQuery = defaultVendorId || searchParams.get('vendorId') || '';
   const [vendorId, setVendorId] = useState<string>(vendorIdFromQuery);
@@ -32,7 +33,9 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
 
   const { mutate, isPending: isSubmitting, isSuccess, isError: submitError } = useCreateSupplyMutation();
 
-  const vendorOptions = vendors ?? [];
+  const vendorOptions = authQuery.data?.role === 'agent'
+    ? (vendors ?? []).filter((item) => !item.sales_rep_id || item.sales_rep_id === authQuery.data?.sales_rep_id)
+    : (vendors ?? []);
   const productOptions = products ?? [];
 
   useEffect(() => {
@@ -40,6 +43,12 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
       setVendorId(vendorIdFromQuery);
     }
   }, [vendorId, vendorIdFromQuery]);
+
+  useEffect(() => {
+    if (authQuery.data?.role === 'agent' && vendorId && !vendorOptions.some((item) => item.vendor_id === vendorId)) {
+      setVendorId(vendorOptions[0]?.vendor_id ?? '');
+    }
+  }, [authQuery.data?.role, vendorId, vendorOptions]);
 
   useEffect(() => {
     if (!productId && productOptions.length > 0) {

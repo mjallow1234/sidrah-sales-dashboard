@@ -40,6 +40,8 @@ export function VisitForm({ vendors }: VisitFormProps) {
   useEffect(() => {
     if (!visitDraft.vendor_id && vendors.length > 0) {
       resetVisitDraft(vendors[0].vendor_id);
+    } else if (visitDraft.vendor_id && !vendors.some((vendor) => vendor.vendor_id === visitDraft.vendor_id)) {
+      resetVisitDraft(vendors[0]?.vendor_id ?? '');
     }
   }, [vendors, resetVisitDraft, visitDraft.vendor_id]);
 
