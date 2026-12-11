@@ -37,6 +37,10 @@ export async function getVendorInventory(vendorId: string): Promise<VendorInvent
   return json.data;
 }
 
+export async function getAllVendorInventory(): Promise<VendorInventory[]> {
+  return getVendorInventory('');
+}
+
 export async function getVendorInventoryByVendorAndProduct(vendorId: string, productId: string): Promise<VendorInventory | null> {
   const response = await fetch(`/api/vendorinventory${buildQueryString({ vendorId, productId })}`);
   if (!response.ok) {

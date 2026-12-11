@@ -8,6 +8,7 @@ import { isAdminOrSupervisorRole } from '@/lib/authorization';
 import { VendorLocationPanel } from '@/components/vendors/vendor-location-panel';
 import { useSearchParams } from 'next/navigation';
 import { getSafeReturnTo } from '@/lib/navigation/vendorNavigation';
+import { calculateVendorProductAccounts } from '@/lib/reporting/vendorProductBalances';
 
 interface VendorDetailsShellProps {
   vendorId: string;
@@ -83,20 +84,13 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const lastAddedStock = [...(transactions ?? [])]
     .filter((transaction) => !transaction.is_reversed && transaction.stock_added > 0)
     .sort((left, right) => (right.timestamp ? new Date(right.timestamp).getTime() : -Infinity) - (left.timestamp ? new Date(left.timestamp).getTime() : -Infinity))[0]?.stock_added ?? 0;
-  const productCashReceived = (transactions ?? []).reduce<Record<string, number>>((totals, transaction) => {
-    if (transaction.is_reversed || !transaction.product_id) {
-      return totals;
-    }
-    totals[transaction.product_id] = (totals[transaction.product_id] ?? 0) + (transaction.cash_collected ?? 0);
-    return totals;
-  }, {});
   const isLoading = vendorLoading || vendorInventoryLoading || balanceLoading || transactionsLoading || (canEditVendor && stockMovementsLoading);
   const isVendorError = vendorError || !vendor;
   const showInventoryError = !vendorInventoryLoading && !!vendorInventoryError;
   const showEmptyInventory = !vendorInventoryLoading && !vendorInventoryError && !hasVendorInventory;
-  const productNames = Array.isArray(products)
-    ? Object.fromEntries(products.map((product) => [product.product_id, product.product_name]))
-    : undefined;
+  const productAccounts = calculateVendorProductAccounts(transactions ?? [], vendorInventory ?? [], products ?? [])
+    .filter((account) => account.vendor_id === vendorId)
+    .map((account) => ({ ...account, chargeable_value: account.expected_cash, cash_received: account.cash_received, balance_remaining: account.balance_owed }));
 
   if (isLoading) {
     return (
@@ -207,8 +201,8 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-soft">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Vendor inventory</p>
-              <h2 className="mt-2 text-xl font-semibold text-slate-900">Product stock held by vendor</h2>
+          <p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Product summary</p>
+              <h2 className="mt-2 text-xl font-semibold text-slate-900">Products and balances</h2>
             </div>
           </div>
 
@@ -218,7 +212,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             </div>
           ) : null}
 
-          {showEmptyInventory ? (
+          {showEmptyInventory && productAccounts.length === 0 ? (
             <div className="rounded-3xl border border-slate-200 bg-slate-50 p-6 text-sm text-slate-700">
               <p className="font-semibold text-slate-900">This vendor has not received any stock yet. Supply stock to begin tracking their obligation.</p>
               <p className="mt-2">Current stock is 0 until a VendorInventory record exists.</p>
@@ -234,24 +228,20 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
           ) : null}
 
           <div className="mt-6 space-y-3">
-            {reversedSupplied > 0 ? (
-              <p className="mb-3 text-xs text-slate-500">
-                Supplied totals show active stock only; {reversedSupplied} reversed unit{reversedSupplied === 1 ? '' : 's'} excluded.
-              </p>
-            ) : null}
-            {hasVendorInventory ? (
-              vendorInventory.map((record) => (
-                <article key={record.vendor_inventory_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                  <p className="font-semibold text-slate-900">{productNames?.[record.product_id] ?? 'Product unavailable — historical record'}</p>
+            {productAccounts.length > 0 ? (
+              productAccounts.map((account) => (
+                <article key={account.product_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                  <p className="font-semibold text-slate-900">{account.product_name ?? 'Product unavailable — historical record'}</p>
                   <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
-                    <div><dt className="text-slate-500">Product cash received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {(productCashReceived[record.product_id] ?? 0).toLocaleString()}</dd></div>
-                    <div><dt className="text-slate-500">Current attributable quantity</dt><dd className="mt-1 font-semibold text-slate-900">{record.current_stock}</dd></div>
-                    <div><dt className="text-slate-500">Last added stock</dt><dd className="mt-1 font-semibold text-slate-900">{record.last_supplied_quantity}</dd></div>
+                    <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{account.supplied_quantity}</dd></div>
+                    <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">GMD {account.chargeable_value.toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
+                    <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {account.cash_received.toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
+                    <div><dt className="text-slate-500">Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{account.balance_remaining === null ? 'Unavailable' : `GMD ${account.balance_remaining.toLocaleString(undefined, { maximumFractionDigits: 2 })}`}</dd></div>
                   </dl>
                 </article>
               ))
             ) : (
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">No vendor inventory records found.</div>
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">No product history records found.</div>
             )}
           </div>
         </section>

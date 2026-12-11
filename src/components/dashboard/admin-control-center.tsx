@@ -4,12 +4,13 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, Boxes, Factory, Package, Users } from 'lucide-react';
-import { useDeliveriesQuery, useFactoryInventoryQuery, useFactoryMovementsQuery, usePaginatedVendorsQuery, useProductsQuery, useSalesRepsQuery, useTransactionsQuery } from '@/lib/hooks/queries';
+import { useAllVendorInventoryQuery, useDeliveriesQuery, useFactoryInventoryQuery, useFactoryMovementsQuery, usePaginatedVendorsQuery, useProductsQuery, useSalesRepsQuery, useTransactionsQuery } from '@/lib/hooks/queries';
 import { useVendorBalancesQuery } from '@/lib/hooks/queries';
 import { DormantVendorsModal } from '@/components/dashboard/dormant-vendors-modal';
 import { vendorHref } from '@/lib/navigation/vendorNavigation';
 import { DATE_RANGE_PRESETS, getDateRangeForPreset, matchingDatePreset, type DateRangePresetId } from '@/lib/dateRangePresets.mjs';
 import { getDistinctSalesActivityIdentityLines } from '@/lib/dashboard/salesActivityAttribution.mjs';
+import { aggregateVendorProductAccounts, calculateVendorProductAccounts } from '@/lib/reporting/vendorProductBalances';
 import { useAdminDashboardSummaryQuery } from '@/lib/hooks/use-admin-dashboard-summary';
 import type {
   AdminDashboardFilters,
@@ -88,6 +89,24 @@ function formatRecordedAt(value?: string) {
   if (!value) return 'Not available';
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+type SimpleProductVendorBalance = { vendor_id: string; vendor_name: string; balance: number };
+type SimpleProductBalance = { product_id: string; product_name: string; balance: number | null; vendors: SimpleProductVendorBalance[] };
+
+function ProductBalancePopup({ product, onClose, returnTo }: { product: SimpleProductBalance; onClose: () => void; returnTo?: string }) {
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 p-3" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <div role="dialog" aria-modal="true" aria-label={`${product.product_name} balance`} className="flex max-h-[90vh] w-full max-w-2xl flex-col rounded-3xl bg-white p-5 shadow-xl sm:p-6">
+        <div className="flex items-start justify-between gap-4">
+          <div><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sidrah-500">Balance Owed by Product</p><h3 className="mt-1 text-xl font-semibold text-slate-950">{product.product_name}</h3></div>
+          <button type="button" aria-label="Close product balance" onClick={onClose} className="rounded-full px-3 py-2 text-xl text-slate-500 hover:bg-slate-100">×</button>
+        </div>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2"><div className="rounded-2xl bg-slate-50 p-4"><p className="text-sm text-slate-500">Total Balance Owed</p><p className="mt-1 text-xl font-semibold text-slate-900">{product.balance === null ? 'Unavailable' : formatCurrency(product.balance)}</p></div><div className="rounded-2xl bg-slate-50 p-4"><p className="text-sm text-slate-500">Vendors owing</p><p className="mt-1 text-xl font-semibold text-slate-900">{product.vendors.length.toLocaleString()}</p></div></div>
+        <div className="mt-5 min-h-0 flex-1 overflow-y-auto"><p className="mb-2 text-sm font-semibold text-slate-900">Affected vendors</p>{product.vendors.length ? <div className="space-y-2">{product.vendors.map((vendor) => <div key={vendor.vendor_id} className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 p-3"><Link href={vendorHref(vendor.vendor_id, returnTo)} className="min-w-0 truncate font-semibold text-sidrah-700 hover:underline">{vendor.vendor_name}</Link><span className="shrink-0 font-semibold text-slate-900">{formatCurrency(vendor.balance)}</span></div>)}</div> : <EmptyState text="No supported vendor balances owing for this product." />}</div>
+      </div>
+    </div>
+  );
 }
 
 type DetailKind = 'transactions' | 'vendors' | 'deliveries' | 'inventory' | 'movements' | 'summary' | 'gallons' | 'dormant' | 'vendor-status';
@@ -210,9 +229,18 @@ function DetailModal({ spec, onClose, returnTo }: { spec: DetailSpec; onClose: (
   const transactions = useTransactionsQuery(transactionFilters, spec.kind === 'transactions');
   const vendors = usePaginatedVendorsQuery({ location: spec.filters?.location, salesRepId: spec.filters?.salesRepId, balance: spec.vendorBalanceFilter }, 1, 1000, spec.kind === 'vendors');
   const balances = useVendorBalancesQuery(spec.kind === 'vendors');
+  const vendorTransactions = useTransactionsQuery(undefined, spec.kind === 'vendors');
+  const products = useProductsQuery();
+  const vendorInventories = useAllVendorInventoryQuery(spec.kind === 'vendors');
+  const [selectedProduct, setSelectedProduct] = useState<SimpleProductBalance | null>(null);
   const deliveries = useDeliveriesQuery(spec.deliveryFilters, spec.kind === 'deliveries');
   const inventory = useFactoryInventoryQuery({ productId: spec.productId }, spec.kind === 'inventory');
   const movements = useFactoryMovementsQuery({ startDate: spec.filters?.startDate, endDate: spec.filters?.endDate, productId: spec.productId, movementType: spec.movementType }, spec.kind === 'movements');
+  const productBalances = useMemo<SimpleProductBalance[]>(() => {
+    const vendorNames = new Map((vendors.data?.data.items ?? []).map((vendor) => [vendor.vendor_id, vendor.vendor_name]));
+    const accounts = calculateVendorProductAccounts(vendorTransactions.data ?? [], vendorInventories.data ?? [], products.data ?? []).map((account) => ({ ...account, vendor_name: vendorNames.get(account.vendor_id) ?? account.vendor_name }));
+    return aggregateVendorProductAccounts(accounts);
+  }, [products.data, vendorInventories.data, vendorTransactions.data, vendors.data]);
 
   let body: React.ReactNode;
   if (spec.kind === 'transactions') {
@@ -229,7 +257,23 @@ function DetailModal({ spec, onClose, returnTo }: { spec: DetailSpec; onClose: (
     const rows = (vendors.data?.data.items ?? [])
       .filter((row: Vendor) => spec.vendorBalanceFilter === 'owing' ? (balanceMap.get(row.vendor_id) ?? 0) > 0 : true)
       .sort((a: Vendor, b: Vendor) => (balanceMap.get(b.vendor_id) ?? 0) - (balanceMap.get(a.vendor_id) ?? 0) || a.vendor_name.localeCompare(b.vendor_name));
-    body = vendors.isLoading ? <p className="text-sm text-slate-500">Loading vendors...</p> : rows.length ? <div className="space-y-2">{rows.map((row) => <div key={row.vendor_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-3"><div className="flex items-center justify-between gap-3"><p className="font-semibold text-slate-900"><Link href={vendorHref(row.vendor_id, returnTo)} className="text-sidrah-700 underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-sidrah-500">{row.vendor_name}</Link></p><p className="font-semibold text-slate-800">{formatCurrency(balanceMap.get(row.vendor_id) ?? 0)}</p></div><p className="mt-1 text-sm text-slate-600">{row.vendor_id} · {row.location || 'Unknown location'} · {row.sales_rep_name || 'Unassigned agent'}</p></div>)}</div> : <EmptyState text="No vendors match this dashboard value." />;
+    body = vendors.isLoading || vendorTransactions.isLoading || vendorInventories.isLoading || products.isLoading ? <p className="text-sm text-slate-500">Loading balances...</p> : <div className="space-y-5">
+      <div>
+        <p className="mb-2 text-sm font-semibold text-slate-900">Balance Owed by Product</p>
+        {productBalances.filter((product) => product.balance !== null && product.balance > 0.005).length ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {productBalances.filter((product) => product.balance !== null && product.balance > 0.005).map((product) => (
+              <button key={product.product_id} type="button" onClick={() => setSelectedProduct(product)} className="flex min-h-20 flex-col items-start justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left transition hover:border-sidrah-300 hover:bg-white">
+                <span className="w-full break-words font-semibold text-slate-900">{product.product_name}</span>
+                <span className="flex w-full items-center justify-between gap-2 font-semibold text-slate-900"><span>{formatCurrency(product.balance!)}</span><span aria-hidden="true" className="text-lg text-sidrah-600">→</span></span>
+              </button>
+            ))}
+          </div>
+        ) : <EmptyState text="No supported product balances owing." />}
+      </div>
+      <div><p className="mb-2 text-sm font-semibold text-slate-900">Existing individual vendor balances</p>{rows.length ? <div className="space-y-2">{rows.map((row) => <div key={row.vendor_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-3"><div className="flex items-center justify-between gap-3"><p className="font-semibold text-slate-900"><Link href={vendorHref(row.vendor_id, returnTo)} className="text-sidrah-700 underline-offset-2 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-sidrah-500">{row.vendor_name}</Link></p><p className="font-semibold text-slate-800">{formatCurrency(balanceMap.get(row.vendor_id) ?? 0)}</p></div><p className="mt-1 text-sm text-slate-600">{row.vendor_id} · {row.location || 'Unknown location'} · {row.sales_rep_name || 'Unassigned agent'}</p></div>)}</div> : <EmptyState text="No vendors match this dashboard value." />}</div>
+      {selectedProduct ? <ProductBalancePopup product={selectedProduct} returnTo={returnTo} onClose={() => setSelectedProduct(null)} /> : null}
+    </div>;
   } else if (spec.kind === 'deliveries') {
     const rows = deliveries.data ?? [];
     body = deliveries.isLoading ? <p className="text-sm text-slate-500">Loading deliveries...</p> : rows.length ? <div className="space-y-2">{rows.map((row: DeliveryRecord) => <div key={row.delivery_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-3"><div className="flex items-center justify-between gap-3"><p className="font-semibold text-slate-900">{row.delivery_id}</p><p className="text-sm font-semibold capitalize text-slate-700">{row.status}</p></div><p className="mt-1 text-sm text-slate-600">{row.customer_name} · requested {String(row.date_created).slice(0, 10)}</p></div>)}</div> : <EmptyState text="No matching deliveries." />;
