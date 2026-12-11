@@ -4,7 +4,7 @@ import { VisitForm } from '@/components/forms/visit-form';
 import { useVendorsQuery } from '@/lib/hooks/queries';
 
 export function VisitShell() {
-  const { data: vendors, isLoading, isError } = useVendorsQuery();
+  const { data: vendors, isLoading, isError } = useVendorsQuery({ status: 'active' });
 
   if (isLoading) {
     return (

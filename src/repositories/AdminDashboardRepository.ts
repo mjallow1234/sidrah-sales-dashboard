@@ -418,7 +418,8 @@ export class AdminDashboardRepository extends BaseRepository {
        LEFT JOIN app_users au ON au.user_id = vl.created_by
        LEFT JOIN sales_reps sr ON sr.sales_rep_id = ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}
        WHERE ${where}
-       GROUP BY ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}, ${SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL}
+       GROUP BY ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}, ${SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL},
+                vl.sales_rep_id, au.role, au.sales_rep_id, au.user_id
        ORDER BY COALESCE(SUM(vl.cash_collected), 0) DESC, COALESCE(SUM(vl.stock_added), 0) DESC
        LIMIT 12`,
       params,

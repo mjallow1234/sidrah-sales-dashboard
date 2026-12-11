@@ -275,10 +275,10 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
     await createJournalEntry('reservation', 'success', false);
 
     const [vendorRows] = (await connection.execute(
-      'SELECT COUNT(1) AS count FROM vendors WHERE vendor_id = ?',
+      'SELECT status FROM vendors WHERE vendor_id = ? FOR UPDATE',
       [vendorId]
-    )) as [{ count: number }[], unknown];
-    if (vendorRows.length === 0 || Number(vendorRows[0].count) === 0) {
+    )) as [{ status?: string }[], unknown];
+    if (vendorRows.length === 0) {
       await journalRepo.create({
         transaction_id: transactionId,
         timestamp: nowDateTime,
@@ -295,6 +295,21 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
         duration_ms: 0,
       });
       throw new HttpError(400, 'Invalid vendor_id.');
+    }
+    if (String(vendorRows[0].status ?? '').toLowerCase() === 'inactive') {
+      await journalRepo.create({
+        transaction_id: transactionId,
+        timestamp: nowDateTime,
+        endpoint: '/visit',
+        stage: 'inactive_vendor',
+        status: 'failure',
+        payload: { ...payload, client_transaction_id: clientTransactionId },
+        completed: false,
+        actor,
+        error_message: 'Inactive vendors cannot receive new visits.',
+        duration_ms: 0,
+      });
+      throw new HttpError(400, 'Inactive vendors cannot receive new visits.');
     }
 
     const [productRows] = (await connection.execute(

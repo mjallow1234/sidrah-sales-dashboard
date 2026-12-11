@@ -64,7 +64,8 @@ export function VendorList() {
   const location = searchParams.get('location') || undefined;
   const salesRepId = searchParams.get('salesRepId') || undefined;
   const balance = searchParams.get('balance') || undefined;
-  const { data, isLoading, isError } = usePaginatedVendorsQuery({ search: appliedSearch, location, salesRepId, balance }, page, PAGE_SIZE);
+  const statusFilter = searchParams.get('status') || undefined;
+  const { data, isLoading, isError } = usePaginatedVendorsQuery({ search: appliedSearch, location, salesRepId, balance, status: statusFilter }, page, PAGE_SIZE);
 
   const vendors = useMemo(() => {
     if (!data?.data?.items) return [] as Vendor[];
@@ -82,6 +83,12 @@ export function VendorList() {
   const changePage = (nextPage: number) => {
     const params = new URLSearchParams(searchParamsString);
     if (nextPage > 1) params.set('page', String(nextPage)); else params.delete('page');
+    router.replace(params.toString() ? `${pathname}?${params.toString()}` : pathname, { scroll: false });
+  };
+  const changeStatus = (value: string) => {
+    const params = new URLSearchParams(searchParamsString);
+    if (value) params.set('status', value); else params.delete('status');
+    params.delete('page');
     router.replace(params.toString() ? `${pathname}?${params.toString()}` : pathname, { scroll: false });
   };
 
@@ -129,6 +136,16 @@ export function VendorList() {
         </section>
       ) : null}
       <SearchBar value={searchInput} placeholder="Search by ID, name, phone, or location" onChange={(event) => handleSearchChange(event.target.value)} />
+      {isAdmin ? (
+        <label className="block text-sm font-medium text-slate-700">
+          Vendor status
+          <select value={statusFilter ?? ''} onChange={(event) => changeStatus(event.target.value)} className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none sm:max-w-xs">
+            <option value="">All</option>
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+          </select>
+        </label>
+      ) : null}
       {isLoading ? (
         <div className="rounded-3xl border border-slate-200 bg-white p-4 text-slate-500">Loading vendors…</div>
       ) : isError ? (
@@ -151,7 +168,7 @@ export function VendorList() {
                   <p className="mt-1 text-sm text-slate-600">{vendor.location ?? ''}{vendor.location && vendor.phone ? ' • ' : ''}{vendor.phone ?? ''}</p>
                   <p className="mt-1 text-sm text-slate-600">Acquired By: {vendor.acquired_by_name || 'Not specified'}</p>
                   <p className="mt-1 text-sm text-slate-600">Vendor Type: {vendor.vendor_type_name || 'Not specified'}</p>
-                  <p className="mt-1 text-sm text-slate-600">Status: {vendor.status_name || vendor.status}</p>
+                  <p className="mt-1 flex items-center gap-2 text-sm text-slate-600"><span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${vendor.status === 'inactive' ? 'bg-rose-500' : vendor.status === 'active' ? 'bg-emerald-500' : 'bg-amber-400'}`} />Status: {vendor.status_name || vendor.status}</p>
                   {isAdmin ? <p className="mt-1 text-sm text-slate-600">Created By: {vendor.created_by_name || vendor.created_by || 'Not recorded'} · Created On: {vendor.date_created || 'Not recorded'}</p> : null}
                   <p className="mt-1 text-xs text-slate-500">{vendor.location_latitude != null && vendor.location_longitude != null ? 'GPS location saved' : 'No GPS location'}</p>
                 </div>
