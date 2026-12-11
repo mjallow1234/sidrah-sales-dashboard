@@ -116,7 +116,6 @@ export function VendorList() {
   };
 
   const inspectSecondaryIds = () => previewMutation.mutate(undefined, { onSuccess: setCorrections });
-
   return (
     <div className="space-y-4">
       {isAdmin ? (
@@ -169,28 +168,29 @@ export function VendorList() {
       ) : (
         <div className="space-y-3">
           {vendors.map((vendor) => (
-            <Link
-              key={vendor.vendor_id}
-              href={vendorHref(vendor.vendor_id, returnTo)}
-              onClick={() => window.sessionStorage.setItem(scrollKey, String(window.scrollY))}
-              className="block rounded-3xl border border-slate-200 bg-white p-4 shadow-soft transition hover:border-sidrah-300"
-            >
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <p className="font-semibold text-slate-900">{vendor.vendor_name ?? vendor.vendor_id}</p>
-                  {vendor.secondary_vendor_id ? <p className="mt-1 text-sm font-medium text-sidrah-700">Vendor ID: {vendor.vendor_id} · Secondary ID: {vendor.secondary_vendor_id}</p> : null}
-                  <p className="mt-1 text-sm text-slate-600">{vendor.location ?? ''}{vendor.location && vendor.phone ? ' • ' : ''}{vendor.phone ? cleanPhoneDisplay(vendor.phone) : ''}</p>
-                  <p className="mt-1 text-sm text-slate-600">Acquired By: {vendor.acquired_by_name || 'Not specified'}</p>
-                  <p className="mt-1 text-sm text-slate-600">Vendor Type: {vendor.vendor_type_name || 'Not specified'}</p>
-                  <p className="mt-1 flex items-center gap-2 text-sm text-slate-600"><span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${vendor.status === 'inactive' ? 'bg-rose-500' : vendor.status === 'active' ? 'bg-emerald-500' : 'bg-amber-400'}`} />Status: {vendor.status_name || vendor.status}</p>
-                  {isAdmin ? <p className="mt-1 text-sm text-slate-600">Created By: {vendor.created_by_name || vendor.created_by || 'Not recorded'} · Created On: {vendor.date_created || 'Not recorded'}</p> : null}
-                  <p className="mt-1 text-xs text-slate-500">{vendor.location_latitude != null && vendor.location_longitude != null ? 'GPS location saved' : 'No GPS location'}</p>
+            <div key={vendor.vendor_id}>
+              <Link
+                href={vendorHref(vendor.vendor_id, returnTo)}
+                onClick={() => window.sessionStorage.setItem(scrollKey, String(window.scrollY))}
+                className="block rounded-3xl border border-slate-200 bg-white p-4 shadow-soft transition hover:border-sidrah-300"
+              >
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <p className="font-semibold text-slate-900">{vendor.vendor_name ?? vendor.vendor_id}</p>
+                    {vendor.secondary_vendor_id ? <p className="mt-1 text-sm font-medium text-sidrah-700">Vendor ID: {vendor.vendor_id} · Secondary ID: {vendor.secondary_vendor_id}</p> : null}
+                    <p className="mt-1 text-sm text-slate-600">{vendor.location ?? ''}{vendor.location && vendor.phone ? ' • ' : ''}{vendor.phone ? cleanPhoneDisplay(vendor.phone) : ''}</p>
+                    <p className="mt-1 text-sm text-slate-600">Acquired By: {vendor.acquired_by_name || 'Not specified'}</p>
+                    <p className="mt-1 text-sm text-slate-600">Vendor Type: {vendor.vendor_type_name || 'Not specified'}</p>
+                    <p className="mt-1 flex items-center gap-2 text-sm text-slate-600"><span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${vendor.status === 'inactive' ? 'bg-rose-500' : vendor.status === 'active' ? 'bg-emerald-500' : 'bg-amber-400'}`} />Status: {vendor.status_name || vendor.status}</p>
+                    {isAdmin ? <p className="mt-1 text-sm text-slate-600">Created By: {vendor.created_by_name || vendor.created_by || 'Not recorded'} · Created On: {vendor.date_created || 'Not recorded'}</p> : null}
+                    <p className="mt-1 text-xs text-slate-500">{vendor.location_latitude != null && vendor.location_longitude != null ? 'GPS location saved' : 'No GPS location'}</p>
+                  </div>
+                  <span className="rounded-full bg-sidrah-50 px-3 py-1 text-xs font-semibold text-sidrah-700">
+                    {vendor.vendor_id}
+                  </span>
                 </div>
-                <span className="rounded-full bg-sidrah-50 px-3 py-1 text-xs font-semibold text-sidrah-700">
-                  {vendor.vendor_id}
-                </span>
-              </div>
-            </Link>
+              </Link>
+            </div>
           ))}
         </div>
       )}

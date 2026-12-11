@@ -1,8 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { getPool } from '@/lib/db';
-import { updateVendor } from '@/services/vendorService';
+import { deleteVendor, updateVendor } from '@/services/vendorService';
 import { forbiddenResponse, getVerifiedSession, unauthorizedResponse } from '@/lib/session';
-import { isAgentRole, isAdminOrSupervisorRole } from '@/lib/authorization';
+import { isAdminRole, isAgentRole, isAdminOrSupervisorRole } from '@/lib/authorization';
 import { requirePermission } from '@/lib/server/permissionEvaluator';
 import type { Vendor } from '@/lib/types';
 
@@ -107,6 +107,22 @@ export async function PUT(request: NextRequest) {
       actor_role: session.role,
     });
     return Response.json({ status: 'success', data: vendor });
+  } catch (error: unknown) {
+    const status = error instanceof Error && 'statusCode' in error
+      ? Number((error as { statusCode?: number }).statusCode) || 500
+      : 500;
+    return Response.json({ status: 'error', message: error instanceof Error ? error.message : String(error) }, { status });
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  const session = await requirePermission(request, 'vendors.edit');
+  if (session instanceof Response) return session;
+  if (!isAdminRole(session.role)) return forbiddenResponse();
+
+  try {
+    await deleteVendor(getIdFromUrl(request), session.userId ?? '', session.role);
+    return Response.json({ status: 'success' });
   } catch (error: unknown) {
     const status = error instanceof Error && 'statusCode' in error
       ? Number((error as { statusCode?: number }).statusCode) || 500

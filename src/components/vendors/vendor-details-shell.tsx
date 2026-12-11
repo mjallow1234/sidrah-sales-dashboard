@@ -1,10 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useAuthQuery, useTransactionsByVendorQuery, useVendorBalanceQuery, useVendorInventoryQuery, useVendorQuery, useProductsQuery, useAdminActivityQuery } from '@/lib/hooks/queries';
+import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useAuthQuery, useDeleteVendorMutation, useTransactionsByVendorQuery, useVendorBalanceQuery, useVendorInventoryQuery, useVendorQuery, useProductsQuery, useAdminActivityQuery } from '@/lib/hooks/queries';
 import { TransactionTable } from '@/components/vendors/transaction-table';
 import { MobileBottomNav } from '@/components/ui/mobile-bottom-nav';
-import { isAdminOrSupervisorRole } from '@/lib/authorization';
+import { isAdminOrSupervisorRole, isAdminRole } from '@/lib/authorization';
 import { VendorLocationPanel } from '@/components/vendors/vendor-location-panel';
 import { useSearchParams } from 'next/navigation';
 import { getSafeReturnTo } from '@/lib/navigation/vendorNavigation';
@@ -17,9 +19,13 @@ interface VendorDetailsShellProps {
 
 export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const searchParams = useSearchParams();
+  const router = useRouter();
   const returnTo = getSafeReturnTo(searchParams.get('returnTo'), '/vendors');
   const { data: session } = useAuthQuery();
   const canEditVendor = isAdminOrSupervisorRole(session?.role);
+  const canDeleteVendor = isAdminRole(session?.role);
+  const deleteMutation = useDeleteVendorMutation();
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const {
     data: vendor,
     isLoading: vendorLoading,
@@ -92,6 +98,15 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const productAccounts = calculateVendorProductAccounts(transactions ?? [], vendorInventory ?? [], products ?? [])
     .filter((account) => account.vendor_id === vendorId)
     .map((account) => ({ ...account, chargeable_value: account.expected_cash, cash_received: account.cash_received, balance_remaining: account.balance_owed }));
+
+  function requestDelete() {
+    if (!vendor || !window.confirm(`Permanently delete ${vendor.vendor_name} (${vendor.vendor_id})? This cannot be undone.`)) return;
+    setDeleteError(null);
+    deleteMutation.mutate(vendor.vendor_id, {
+      onSuccess: () => router.replace('/vendors'),
+      onError: (error) => setDeleteError(error.message),
+    });
+  }
 
   if (isLoading) {
     return (
@@ -330,6 +345,15 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             />
           </div>
         </section>
+
+        {canDeleteVendor ? (
+          <section className="rounded-3xl border border-rose-200 bg-white p-5 shadow-soft">
+            <button type="button" onClick={requestDelete} disabled={deleteMutation.isPending} className="rounded-2xl border border-rose-200 bg-white px-4 py-3 text-sm font-semibold text-rose-700 disabled:opacity-50">
+              {deleteMutation.isPending ? 'Deleting…' : 'Delete Vendor'}
+            </button>
+            {deleteError ? <p role="alert" className="mt-3 text-sm text-rose-700">{deleteError}</p> : null}
+          </section>
+        ) : null}
       </div>
       <MobileBottomNav />
     </main>

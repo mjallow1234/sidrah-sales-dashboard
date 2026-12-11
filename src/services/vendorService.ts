@@ -8,7 +8,7 @@ import { VendorBalanceRepository } from '@/repositories/VendorBalanceRepository'
 import { VendorInventoryRepository } from '@/repositories/VendorInventoryRepository';
 import { VendorRepository } from '@/repositories/VendorRepository';
 import { allocateSecondaryVendorSequenceIfNext } from '@/repositories/SecondaryVendorIdSequenceRepository';
-import { ValidationError, NotFoundError } from './errors';
+import { ValidationError, NotFoundError, ServiceError } from './errors';
 import { formatSecondaryVendorId, getSecondaryVendorPrefix, VENDOR_CATEGORY_CODES } from '@/lib/vendorSecondaryId';
 import { normalizePhoneToE164 } from '@/lib/phoneNormalization';
 import { ConflictError } from './errors';
@@ -130,6 +130,87 @@ export async function getVendorById(vendorId: string): Promise<Vendor | undefine
     }
     throw error;
   }
+}
+
+function deletionReason(tableName: string): string {
+  if (tableName === 'visit_logs') return 'visit or payment history';
+  if (tableName === 'admin_stock_movements') return 'stock transfer or retrieval history';
+  if (tableName === 'deliveries' || tableName === 'delivery_payments') return 'delivery records';
+  if (tableName.startsWith('returnable_')) return 'returnable obligations';
+  if (tableName.startsWith('agent_accountability_') || tableName.startsWith('agent_cash_')) return 'accountability records';
+  if (tableName === 'vendor_assignments') return 'assignment history';
+  if (tableName === 'vendor_location_update_requests') return 'location requests';
+  if (tableName === 'inventory' || tableName === 'vendor_inventory') return 'inventory activity';
+  if (tableName === 'vendor_balances') return 'balance activity';
+  return `${tableName} records`;
+}
+
+async function findVendorDeletionBlocker(connection: any, vendorId: string): Promise<string | null> {
+  const [constraints] = await connection.execute(
+    `SELECT DISTINCT TABLE_NAME, COLUMN_NAME
+       FROM information_schema.KEY_COLUMN_USAGE
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND REFERENCED_TABLE_NAME = 'vendors'
+        AND REFERENCED_COLUMN_NAME = 'vendor_id'`,
+  );
+  const checked = new Set<string>();
+  for (const constraint of constraints) {
+    const table = String(constraint.TABLE_NAME);
+    const column = String(constraint.COLUMN_NAME);
+    const key = `${table}.${column}`;
+    if (checked.has(key)) continue;
+    checked.add(key);
+    const quotedTable = `\`${table.replace(/`/g, '``')}\``;
+    const quotedColumn = `\`${column.replace(/`/g, '``')}\``;
+    let sql = `SELECT COUNT(*) AS count FROM ${quotedTable} WHERE ${quotedColumn} = ?`;
+    if (table === 'inventory') {
+      sql += ' AND (COALESCE(total_stock_supplied, 0) <> 0 OR COALESCE(total_stock_sold, 0) <> 0 OR COALESCE(current_stock, 0) <> 0)';
+    } else if (table === 'vendor_inventory') {
+      sql += ' AND (COALESCE(total_stock_received, 0) <> 0 OR COALESCE(total_stock_sold, 0) <> 0 OR COALESCE(current_stock, 0) <> 0)';
+    } else if (table === 'vendor_balances') {
+      sql += ' AND (COALESCE(total_expected_cash, 0) <> 0 OR COALESCE(cash_collected, 0) <> 0 OR COALESCE(balance_owed, 0) <> 0)';
+    } else if (table === 'returnable_vendor_accounts') {
+      sql = `SELECT COUNT(*) AS count FROM ${quotedTable} a
+              WHERE a.${quotedColumn} = ?
+                AND (COALESCE(a.current_balance, 0) <> 0 OR EXISTS (
+                  SELECT 1 FROM returnable_ledger_transactions t
+                   WHERE t.vendor_id = a.vendor_id AND t.scheme_id = a.scheme_id
+                ))`;
+    }
+    const [rows] = await connection.execute(sql, [vendorId]);
+    if (Number(rows[0]?.count ?? 0) > 0) return deletionReason(table);
+  }
+  return null;
+}
+
+export async function deleteVendor(vendorId: string, actorUserId: string, actorRole?: string): Promise<void> {
+  if (!actorUserId || (actorRole !== 'admin' && actorRole !== 'super_admin')) {
+    throw new ServiceError('Administrator permission is required to delete vendors.', 403);
+  }
+  return transaction(async (connection) => {
+    const [vendorRows] = await connection.execute<any[]>(
+      'SELECT vendor_id, vendor_name, secondary_vendor_id FROM vendors WHERE vendor_id = ? FOR UPDATE',
+      [vendorId],
+    );
+    const vendor = vendorRows[0];
+    if (!vendor) throw new NotFoundError('Vendor', vendorId);
+    const blocker = await findVendorDeletionBlocker(connection, vendorId);
+    if (blocker) throw new ConflictError(`Vendor cannot be deleted because it has ${blocker}.`);
+
+    // These zero-value rows are created during vendor initialization and are not business activity.
+    await connection.execute('DELETE FROM inventory WHERE vendor_id = ?', [vendorId]);
+    await connection.execute('DELETE FROM vendor_inventory WHERE vendor_id = ?', [vendorId]);
+    await connection.execute('DELETE FROM vendor_balances WHERE vendor_id = ?', [vendorId]);
+    await connection.execute('DELETE FROM returnable_vendor_accounts WHERE vendor_id = ?', [vendorId]);
+    await connection.execute('DELETE FROM vendors WHERE vendor_id = ?', [vendorId]);
+
+    const auditId = `VDL_${randomUUID().replace(/-/g, '').slice(0, 28)}`;
+    await connection.execute(
+      `INSERT INTO audit_logs (audit_id, timestamp, path, method, actor, outcome, message)
+       VALUES (?, ?, ?, ?, ?, 'success', ?)`,
+      [auditId, new Date(), '/api/vendors/:id', 'DELETE', actorUserId, JSON.stringify({ vendor_id: vendor.vendor_id, vendor_name: vendor.vendor_name, secondary_vendor_id: vendor.secondary_vendor_id })],
+    );
+  });
 }
 
 export async function getVendorInventory(vendorId: string): Promise<Inventory | undefined> {

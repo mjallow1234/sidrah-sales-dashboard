@@ -172,3 +172,11 @@ export async function updateVendor(id: string, payload: Partial<{
   const json = await response.json();
   return json.data;
 }
+
+export async function deleteVendor(id: string): Promise<void> {
+  const response = await fetch(`/api/vendors/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!response.ok) {
+    const json = await response.json().catch(() => null);
+    throw new Error(json?.message || 'Unable to delete vendor');
+  }
+}
