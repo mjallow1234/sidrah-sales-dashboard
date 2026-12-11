@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { createProduct, getProducts, getProduct, updateProduct } from '@/lib/api/products';
 import { createSalesRep, getSalesReps, getSalesRep, updateSalesRep } from '@/lib/api/salesreps';
 import { getStats } from '@/lib/api/stats';
-import { createVendor, fetchVendorById, fetchVendors, fetchPaginatedVendors, fetchVendorStatistics, updateVendor } from '@/lib/api/vendors';
+import { correctSecondaryIds, createVendor, fetchVendorById, fetchVendors, fetchPaginatedVendors, fetchVendorStatistics, previewSecondaryIdCorrections, updateVendor } from '@/lib/api/vendors';
 import { createVisit, createSupply, getTransactions, getTransactionsByVendor, type TransactionQueryFilters } from '@/lib/api/transactions';
 import { addDeliveryComment, addDeliveryItems, claimDelivery, createDelivery, decideAccountabilityTransfer, getAccountabilityAgents, getAccountabilityTransfers, getDelivery, getDeliveryAccountability, getDeliveries, getDeliveryActivity, getDeliveryPreparationSummary, getForemanDeliveryPreparationSummary, getDeliveryUsers, initiateAccountabilityTransfer, markDeliveryDelivered, recordAccountabilityCollection, recordAccountabilityReturn, reassignDelivery, cancelDelivery, updateDeliveryDate, updateDeliveryDetails, type DeliveryUserOption } from '@/lib/api/deliveries';
 import { reverseVisit, transferStock, retrieveStock, resolveVendorInventoryValuation } from '@/lib/api/adminStock';
@@ -396,6 +396,22 @@ export function useUpdateVendorMutation() {
       queryClient.invalidateQueries({ queryKey: ['vendorStatistics'] });
       queryClient.invalidateQueries({ queryKey: ['vendor'] });
       queryClient.invalidateQueries({ queryKey: ['stats'] });
+    },
+  });
+}
+
+export function usePreviewSecondaryIdCorrectionsMutation() {
+  return useMutation({ mutationFn: previewSecondaryIdCorrections });
+}
+
+export function useCorrectSecondaryIdsMutation() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: correctSecondaryIds,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['vendors'] });
+      queryClient.invalidateQueries({ queryKey: ['vendorsPage'] });
+      queryClient.invalidateQueries({ queryKey: ['vendorStatistics'] });
     },
   });
 }

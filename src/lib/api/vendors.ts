@@ -1,5 +1,30 @@
 import type { Vendor, VendorStatistics } from '@/lib/types';
 
+export interface SecondaryIdCorrection {
+  vendor_id: string;
+  vendor_name: string;
+  current_secondary_vendor_id: string | null;
+  acquired_by_name: string | null;
+  vendor_type_name: string | null;
+  expected_prefix: string;
+  proposed_secondary_vendor_id: string;
+}
+
+export async function previewSecondaryIdCorrections(): Promise<SecondaryIdCorrection[]> {
+  const response = await fetch('/api/vendors/secondary-id-corrections');
+  if (!response.ok) throw new Error('Unable to audit secondary IDs.');
+  return (await response.json()).data ?? [];
+}
+
+export async function correctSecondaryIds(): Promise<SecondaryIdCorrection[]> {
+  const response = await fetch('/api/vendors/secondary-id-corrections', { method: 'POST' });
+  if (!response.ok) {
+    const json = await response.json().catch(() => null);
+    throw new Error(json?.message || 'Unable to correct secondary IDs.');
+  }
+  return (await response.json()).data ?? [];
+}
+
 export async function fetchVendorStatistics(): Promise<VendorStatistics> {
   const response = await fetch('/api/vendors/statistics');
   if (!response.ok) throw new Error('Unable to fetch vendor statistics');

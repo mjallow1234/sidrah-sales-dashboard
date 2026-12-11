@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { SearchBar } from '@/components/ui/search-bar';
-import { useAuthQuery, usePaginatedVendorsQuery, useVendorStatisticsQuery } from '@/lib/hooks/queries';
+import { useAuthQuery, useCorrectSecondaryIdsMutation, usePaginatedVendorsQuery, usePreviewSecondaryIdCorrectionsMutation, useVendorStatisticsQuery } from '@/lib/hooks/queries';
+import type { SecondaryIdCorrection } from '@/lib/api/vendors';
 import type { Vendor } from '@/lib/types';
 import { vendorHref } from '@/lib/navigation/vendorNavigation';
 
@@ -24,6 +25,9 @@ export function VendorList() {
   const { data: session } = useAuthQuery();
   const isAdmin = session?.role === 'admin' || session?.role === 'super_admin';
   const statistics = useVendorStatisticsQuery(isAdmin);
+  const previewMutation = usePreviewSecondaryIdCorrectionsMutation();
+  const correctMutation = useCorrectSecondaryIdsMutation();
+  const [corrections, setCorrections] = useState<SecondaryIdCorrection[] | null>(null);
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -81,8 +85,29 @@ export function VendorList() {
     router.replace(params.toString() ? `${pathname}?${params.toString()}` : pathname, { scroll: false });
   };
 
+  const inspectSecondaryIds = () => previewMutation.mutate(undefined, { onSuccess: setCorrections });
+
   return (
     <div className="space-y-4">
+      {isAdmin ? (
+        <section aria-label="Vendor management actions" className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-slate-600">Administrator tools</p>
+            <button type="button" onClick={inspectSecondaryIds} disabled={previewMutation.isPending} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-900 disabled:opacity-50">
+              {previewMutation.isPending ? 'Checking secondary IDs…' : 'Correct Secondary IDs'}
+            </button>
+          </div>
+          {previewMutation.isError ? <p role="alert" className="rounded-2xl bg-rose-50 p-3 text-sm text-rose-700">{previewMutation.error.message}</p> : null}
+          {corrections ? <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4">
+            <p className="font-semibold text-amber-950">{corrections.length ? `${corrections.length} secondary IDs need correction` : 'All secondary IDs match their current selections.'}</p>
+            {corrections.length ? <>
+              <div className="mt-3 max-h-[50vh] space-y-2 overflow-y-auto">{corrections.map((item) => <div key={item.vendor_id} className="rounded-xl bg-white/80 p-3 text-sm"><p className="font-semibold text-slate-900">{item.vendor_name} · {item.vendor_id}</p><p className="mt-1 text-slate-600">{item.acquired_by_name || 'Not specified'} · {item.current_secondary_vendor_id || 'No ID'} → {item.proposed_secondary_vendor_id}</p></div>)}</div>
+              <button type="button" onClick={() => correctMutation.mutate(undefined, { onSuccess: () => setCorrections([]) })} disabled={correctMutation.isPending} className="mt-4 rounded-2xl bg-sidrah-500 px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{correctMutation.isPending ? 'Correcting…' : 'Confirm Corrections'}</button>
+              {correctMutation.isError ? <p role="alert" className="mt-2 text-sm text-rose-700">{correctMutation.error.message}</p> : null}
+            </> : null}
+          </div> : null}
+        </section>
+      ) : null}
       {isAdmin ? (
         <section aria-label="Vendor statistics" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[

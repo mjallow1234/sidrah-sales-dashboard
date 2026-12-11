@@ -22,6 +22,7 @@ export interface CreateVendorPayload {
 }
 
 export interface UpdateVendorPayload {
+  secondary_vendor_id?: string | null;
   vendor_name?: string;
   phone?: string;
   location?: string;
@@ -197,6 +198,10 @@ export class VendorRepository extends BaseRepository {
     const fields: string[] = [];
     const params: Record<string, unknown> = { vendor_id: vendorId };
 
+    if (updates.secondary_vendor_id !== undefined) {
+      fields.push('secondary_vendor_id = :secondary_vendor_id');
+      params.secondary_vendor_id = updates.secondary_vendor_id;
+    }
     if (updates.vendor_name !== undefined) {
       fields.push('vendor_name = :vendor_name');
       params.vendor_name = updates.vendor_name;

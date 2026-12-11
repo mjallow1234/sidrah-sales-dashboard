@@ -353,11 +353,9 @@ export async function updateVendor(
       if ((statusRows as unknown[]).length === 0) throw new ValidationError('Invalid vendor status.');
     }
 
-    const vendorRepository = new VendorRepository(connection);
-    await vendorRepository.update(vendorId, updates as any);
-
     let assignmentIssue: string | undefined;
-    if (current.secondary_vendor_id === null || current.secondary_vendor_id === undefined) {
+    const acquiredByChanged = updates.acquired_by !== undefined && updates.acquired_by !== current.acquired_by;
+    if (acquiredByChanged || current.secondary_vendor_id === null || current.secondary_vendor_id === undefined) {
       const vendorTypeId = updates.vendor_type_id === undefined ? current.vendor_type_id : updates.vendor_type_id;
       const acquiredById = updates.acquired_by === undefined ? current.acquired_by : updates.acquired_by;
       const { prefix, issue } = await getSecondaryVendorIdPrefix(connection, vendorTypeId, acquiredById);
@@ -371,17 +369,18 @@ export async function updateVendor(
         }
         if (sequence === null) {
           assignmentIssue = 'Secondary ID deferred until older eligible vendors are assigned first.';
+          if (acquiredByChanged) updates.secondary_vendor_id = null;
         } else {
-          const assigned = await vendorRepository.assignSecondaryVendorIdIfNull(
-            vendorId,
-            formatSecondaryVendorId(prefix, sequence),
-          );
-          if (!assigned) throw new Error('Secondary vendor ID assignment changed unexpectedly; update was rolled back.');
+          updates.secondary_vendor_id = formatSecondaryVendorId(prefix, sequence);
         }
       } else {
         assignmentIssue = issue;
+        if (acquiredByChanged) updates.secondary_vendor_id = null;
       }
     }
+
+    const vendorRepository = new VendorRepository(connection);
+    await vendorRepository.update(vendorId, updates as any);
 
     const updated = await vendorRepository.findById(vendorId);
     return assignmentIssue ? { ...updated, secondary_vendor_id_assignment_issue: assignmentIssue } : updated;

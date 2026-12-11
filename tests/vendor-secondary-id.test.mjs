@@ -36,7 +36,7 @@ test('sequence formatting is stable and rejects out-of-range identifiers', () =>
   assert.throws(() => formatSecondaryVendorId('MV', 1));
 });
 
-test('creation allocates under the transaction and a locked per-prefix sequence; edits cannot regenerate IDs', () => {
+test('creation and correction allocate under the transaction and a locked per-prefix sequence', () => {
   const service = read('src/services/vendorService.ts');
   const repository = read('src/repositories/VendorRepository.ts');
   const allocator = read('src/repositories/SecondaryVendorIdSequenceRepository.ts');
@@ -47,27 +47,35 @@ test('creation allocates under the transaction and a locked per-prefix sequence;
   assert.match(service, /allocateSecondaryVendorSequenceIfNext\(connection, prefix, vendorId, getSecondaryVendorPrefix\)/);
   assert.match(service, /Unsupported vendor category/);
   assert.match(repository, /secondary_vendor_id/);
-  const updateBlock = repository.slice(
-    repository.indexOf('public async update('),
-    repository.indexOf('public async assignSecondaryVendorIdIfNull('),
-  );
-  assert.doesNotMatch(updateBlock, /secondary_vendor_id\s*=/);
+  assert.match(repository, /secondary_vendor_id = :secondary_vendor_id/);
 });
 
-test('editing an existing vendor assigns only a missing ID from the effective category and acquired-by values', () => {
+test('unrelated edits preserve IDs while an Acquired By correction regenerates from effective values', () => {
   const service = read('src/services/vendorService.ts');
   const repository = read('src/repositories/VendorRepository.ts');
   const form = read('src/components/forms/vendor-form.tsx');
   const updateBlock = service.slice(service.indexOf('export async function updateVendor('));
   assert.match(updateBlock, /return transaction\(async \(connection\)/);
   assert.match(updateBlock, /SELECT vendor_type_id, acquired_by, secondary_vendor_id FROM vendors WHERE vendor_id = \? FOR UPDATE/);
-  assert.match(updateBlock, /if \(current\.secondary_vendor_id === null \|\| current\.secondary_vendor_id === undefined\)/);
+  assert.match(updateBlock, /const acquiredByChanged = updates\.acquired_by !== undefined && updates\.acquired_by !== current\.acquired_by/);
+  assert.match(updateBlock, /if \(acquiredByChanged \|\| current\.secondary_vendor_id === null \|\| current\.secondary_vendor_id === undefined\)/);
   assert.match(updateBlock, /updates\.vendor_type_id === undefined \? current\.vendor_type_id : updates\.vendor_type_id/);
   assert.match(updateBlock, /updates\.acquired_by === undefined \? current\.acquired_by : updates\.acquired_by/);
   assert.match(updateBlock, /allocateSecondaryVendorSequenceIfNext\(connection, prefix, vendorId, getSecondaryVendorPrefix\)/);
-  assert.match(repository, /assignSecondaryVendorIdIfNull[\s\S]*secondary_vendor_id IS NULL/);
+  assert.match(updateBlock, /updates\.secondary_vendor_id = formatSecondaryVendorId\(prefix, sequence\)/);
+  assert.match(updateBlock, /if \(acquiredByChanged\) updates\.secondary_vendor_id = null/);
   assert.match(form, /secondary_vendor_id_assignment_issue/);
   assert.match(form, /Vendor updated successfully\. \$\{updated\.secondary_vendor_id_assignment_issue\}/);
+});
+
+test('repeated Acquired By corrections use separate prefix sequences and remain unique', async () => {
+  const db = fakeBacklogConnection([], { MVJ: 1, MVF: 3 });
+  const firstCorrection = await allocateSecondaryVendorSequenceIfNext(db, 'MVF', 'V443', getSecondaryVendorPrefix);
+  const secondCorrection = await allocateSecondaryVendorSequenceIfNext(db, 'MVJ', 'V443', getSecondaryVendorPrefix);
+  const repeatedCorrection = await allocateSecondaryVendorSequenceIfNext(db, 'MVF', 'V443', getSecondaryVendorPrefix);
+  const ids = [formatSecondaryVendorId('MVF', firstCorrection), formatSecondaryVendorId('MVJ', secondCorrection), formatSecondaryVendorId('MVF', repeatedCorrection)];
+  assert.deepEqual(ids, ['MVF-004', 'MVJ-002', 'MVF-005']);
+  assert.equal(new Set(ids).size, ids.length);
 });
 
 test('vendor creation succeeds with missing or unsupported identity data and leaves the secondary ID unassigned', () => {
@@ -284,14 +292,11 @@ test('create, edit, and backfill share the Vendors ID-sequence lock before alloc
   assert.match(idSequenceRepository, /lockForUpdate\(entityName: string\)[\s\S]*FOR UPDATE/);
 });
 
-test('editing a previously assigned secondary ID does not attempt to allocate another one', () => {
+test('editing a previously assigned vendor without Acquired By changes does not allocate another ID', () => {
   const service = read('src/services/vendorService.ts');
   const update = service.slice(service.indexOf('export async function updateVendor('));
-  const checkIndex = update.indexOf('if (current.secondary_vendor_id === null || current.secondary_vendor_id === undefined)');
-  const nextAllocationIndex = update.indexOf('allocateSecondaryVendorSequenceIfNext', checkIndex);
-  assert.ok(checkIndex >= 0);
-  assert.ok(nextAllocationIndex > checkIndex);
-  assert.match(update.slice(checkIndex, nextAllocationIndex), /if \(current\.secondary_vendor_id === null \|\| current\.secondary_vendor_id === undefined\)/);
+  assert.match(update, /const acquiredByChanged = updates\.acquired_by !== undefined && updates\.acquired_by !== current\.acquired_by/);
+  assert.match(update, /if \(acquiredByChanged \|\| current\.secondary_vendor_id === null \|\| current\.secondary_vendor_id === undefined\)/);
 });
 
 test('local backfill aborts on an unexpected row count and its transaction handler rolls back', async () => {
