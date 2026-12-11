@@ -180,6 +180,7 @@ export async function POST(request: NextRequest) {
       assigned_by: payload.sales_rep_id ? session.userId || 'system' : payload.assigned_by,
       created_by: session.userId,
       updated_by: session.userId,
+      actor_role: session.role,
     });
     return Response.json({ status: 'success', data: vendor });
   } catch (error: unknown) {

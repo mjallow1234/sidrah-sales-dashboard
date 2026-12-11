@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import { Button } from '@/components/ui/button';
 import { NotificationBanner } from '@/components/ui/notification';
@@ -8,6 +8,8 @@ import { useCreateVendorMutation, useSalesRepsQuery, useUpdateVendorMutation } f
 import { useAppUsersQuery } from '@/lib/hooks/userQueries';
 import { useAcquiredByAgentsQuery, useVendorStatusesQuery, useVendorTypesQuery } from '@/lib/hooks/vendorManagementQueries';
 import type { SalesRep, Vendor } from '@/lib/types';
+import { DEFAULT_PHONE_COUNTRY, formatPhoneInput, getPhoneCountries, getPhoneInputDigits, getPhonePlaceholder, isValidPhoneNumber, normalizePhoneToE164 } from '@/lib/phoneNormalization';
+import type { CountryCode } from 'libphonenumber-js';
 
 const vendorSchema = z.object({
   vendor_name: z.string().min(1, 'Vendor name is required'),
@@ -26,9 +28,10 @@ interface VendorFormProps {
 }
 
 export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormProps) {
+  const initialPhone = initialValues?.phone ?? '';
   const [formState, setFormState] = useState({
     vendor_name: initialValues?.vendor_name ?? '',
-    phone: initialValues?.phone ?? '',
+    phone: getPhoneInputDigits(initialPhone, DEFAULT_PHONE_COUNTRY),
     location: initialValues?.location ?? '',
     sales_rep_id: initialValues?.sales_rep_id ?? '',
     acquired_by: initialValues?.acquired_by ?? '',
@@ -38,6 +41,10 @@ export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormPro
   });
   const [notification, setNotification] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [userRole, setUserRole] = useState<string | null>(null);
+  const [phoneCountry, setPhoneCountry] = useState<CountryCode>(DEFAULT_PHONE_COUNTRY);
+  const [countrySearch, setCountrySearch] = useState('');
+  const [countryPickerOpen, setCountryPickerOpen] = useState(false);
+  const phoneInputRef = useRef<HTMLInputElement>(null);
   const canAssignVendor = userRole === 'supervisor' || userRole === 'admin' || userRole === 'super_admin';
   const salesRepsQuery = useSalesRepsQuery(canAssignVendor);
   const acquiredByAgentsQuery = useAcquiredByAgentsQuery(true);
@@ -56,6 +63,9 @@ export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormPro
   const vendorTypes = vendorTypesQuery.data ?? [];
   const vendorStatuses = vendorStatusesQuery.data ?? [];
   const accountableAgents = (appUsersQuery.data ?? []).filter((user) => user.role === 'agent' && user.status === 'active');
+  const phoneCountries = useMemo(() => getPhoneCountries(), []);
+  const selectedPhoneCountry = phoneCountries.find((country) => country.code === phoneCountry) ?? phoneCountries.find((country) => country.code === DEFAULT_PHONE_COUNTRY)!;
+  const filteredPhoneCountries = phoneCountries.filter((country) => `${country.name} ${country.code} ${country.callingCode}`.toLowerCase().includes(countrySearch.toLowerCase()));
   const acquiringOptions = useMemo(() => {
     if (!initialValues?.acquired_by || !initialValues.acquired_by_name || acquiringAgents.some((agent) => agent.acquired_by_id === initialValues.acquired_by)) {
       return acquiringAgents;
@@ -69,6 +79,53 @@ export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormPro
     setFormState((current) => ({ ...current, [field]: value }));
   }
 
+  function handlePhoneChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const beforeCursor = input.value.slice(0, input.selectionStart ?? input.value.length);
+    const digitIndex = beforeCursor.replace(/\D/g, '').length;
+    const digits = getPhoneInputDigits(input.value, phoneCountry);
+    handleChange('phone', digits);
+    requestAnimationFrame(() => {
+      const target = phoneInputRef.current;
+      if (!target) return;
+      const masked = formatPhoneInput(digits, phoneCountry);
+      let position = 0;
+      let seen = 0;
+      while (position < masked.length && seen < digitIndex) {
+        if (/\d/.test(masked[position])) seen += 1;
+        position += 1;
+      }
+      target.setSelectionRange(position, position);
+    });
+  }
+
+  function handlePhoneKeyDown(event: React.KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== 'Backspace' && event.key !== 'Delete') return;
+    const input = event.currentTarget;
+    if (input.selectionStart !== input.selectionEnd) return;
+    const masked = formatPhoneInput(formState.phone, phoneCountry);
+    const cursor = input.selectionStart ?? 0;
+    let targetIndex = event.key === 'Backspace' ? cursor - 1 : cursor;
+    const step = event.key === 'Backspace' ? -1 : 1;
+    while (targetIndex >= 0 && targetIndex < masked.length && !/\d/.test(masked[targetIndex])) targetIndex += step;
+    if (targetIndex < 0 || targetIndex >= masked.length || !/\d/.test(masked[targetIndex])) return;
+    event.preventDefault();
+    const digits = getPhoneInputDigits(formState.phone, phoneCountry).split('');
+    const digitIndex = masked.slice(0, targetIndex).replace(/\D/g, '').length;
+    if (digitIndex >= 0) digits.splice(digitIndex, 1);
+    const next = digits.join('');
+    handleChange('phone', next);
+    requestAnimationFrame(() => {
+      const target = phoneInputRef.current;
+      if (target) {
+        const nextMasked = formatPhoneInput(next, phoneCountry);
+        target.value = nextMasked;
+        const nextCursor = event.key === 'Backspace' ? targetIndex : cursor;
+        target.setSelectionRange(Math.min(nextCursor, nextMasked.length), Math.min(nextCursor, nextMasked.length));
+      }
+    });
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setNotification(null);
@@ -78,10 +135,16 @@ export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormPro
       setNotification({ type: 'error', message: validation.error.errors.map((item) => item.message).join(', ') });
       return;
     }
+    const phoneChanged = !vendorId || normalizePhoneToE164(formState.phone, phoneCountry) !== normalizePhoneToE164(initialPhone, phoneCountry);
+    if (phoneChanged && !isValidPhoneNumber(formState.phone, phoneCountry)) {
+      setNotification({ type: 'error', message: 'Enter a valid phone number for the selected country.' });
+      return;
+    }
+    const submittedPhone = !phoneChanged ? formState.phone : normalizePhoneToE164(formState.phone, phoneCountry) ?? formState.phone;
 
     try {
       if (vendorId) {
-        const updated = await updateMutation.mutateAsync({ id: vendorId, payload: formState });
+        const updated = await updateMutation.mutateAsync({ id: vendorId, payload: { ...formState, phone: submittedPhone, phone_country: phoneCountry } });
         if (formState.accountable_agent_user_id) {
           await fetch(`/api/vendors/${encodeURIComponent(vendorId)}/accountability`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agent_user_id: formState.accountable_agent_user_id }) });
         }
@@ -95,6 +158,7 @@ export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormPro
         const creationPayload: {
           vendor_name: string;
           phone: string;
+          phone_country?: CountryCode;
           location: string;
           status: string;
           sales_rep_id?: string;
@@ -102,7 +166,8 @@ export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormPro
           vendor_type_id?: string;
         } = {
           vendor_name: formState.vendor_name,
-          phone: formState.phone,
+          phone: submittedPhone,
+          phone_country: phoneCountry,
           location: formState.location,
           status: formState.status,
         };
@@ -121,6 +186,7 @@ export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormPro
         }
         setNotification({ type: 'success', message: 'Vendor created successfully' });
         setFormState({ vendor_name: '', phone: '', location: '', sales_rep_id: '', acquired_by: '', vendor_type_id: '', status: 'active', accountable_agent_user_id: '' });
+        setPhoneCountry(DEFAULT_PHONE_COUNTRY);
       }
       onSuccess?.();
     } catch (error) {
@@ -176,15 +242,7 @@ export function VendorForm({ initialValues, vendorId, onSuccess }: VendorFormPro
             className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none"
           />
         </label>
-        <label className="block text-sm text-slate-700">
-          Phone
-          <input
-            type="text"
-            value={formState.phone}
-            onChange={(event) => handleChange('phone', event.target.value)}
-            className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none"
-          />
-        </label>
+        <label className="block text-sm text-slate-700">Phone<div className="mt-2 flex gap-2"><div className="relative"><button type="button" onClick={() => setCountryPickerOpen((open) => !open)} className="h-full min-w-[112px] rounded-3xl border border-slate-200 bg-slate-50 px-3 py-3 text-left text-sm">{selectedPhoneCountry.flag} {selectedPhoneCountry.callingCode}</button>{countryPickerOpen ? <div className="absolute left-0 top-full z-30 mt-2 w-72 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl"><input autoFocus value={countrySearch} onChange={(event) => setCountrySearch(event.target.value)} placeholder="Search country or code" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none" /><div className="mt-2 max-h-60 overflow-y-auto">{filteredPhoneCountries.map((country) => <button type="button" key={country.code} onClick={() => { setPhoneCountry(country.code); setCountryPickerOpen(false); setCountrySearch(''); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-sm hover:bg-slate-50"><span>{country.flag}</span><span className="flex-1">{country.name}</span><span className="text-slate-500">{country.callingCode}</span></button>)}</div></div> : null}</div><div className="relative min-w-0 flex-1 overflow-hidden rounded-3xl border border-slate-200 bg-slate-50"><div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center whitespace-pre px-4 py-3 font-sans text-sm"><span className="text-slate-900">{formatPhoneInput(formState.phone, phoneCountry).replace(/X.*$/, '')}</span><span className="text-slate-300">{formatPhoneInput(formState.phone, phoneCountry).slice(formatPhoneInput(formState.phone, phoneCountry).replace(/X.*$/, '').length)}</span></div><input ref={phoneInputRef} type="tel" value={formatPhoneInput(formState.phone, phoneCountry)} placeholder={getPhonePlaceholder(phoneCountry)} onChange={handlePhoneChange} onKeyDown={handlePhoneKeyDown} className="relative z-10 w-full bg-transparent px-4 py-3 text-sm text-transparent caret-slate-900 outline-none placeholder:text-transparent" /></div></div><span className="mt-1 block text-xs text-slate-500">Numbers are checked internationally; The Gambia defaults to +220.</span></label>
         <label className="block text-sm text-slate-700">
           Location
           <input

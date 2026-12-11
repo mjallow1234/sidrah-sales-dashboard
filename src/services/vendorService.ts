@@ -10,6 +10,8 @@ import { VendorRepository } from '@/repositories/VendorRepository';
 import { allocateSecondaryVendorSequenceIfNext } from '@/repositories/SecondaryVendorIdSequenceRepository';
 import { ValidationError, NotFoundError } from './errors';
 import { formatSecondaryVendorId, getSecondaryVendorPrefix, VENDOR_CATEGORY_CODES } from '@/lib/vendorSecondaryId';
+import { normalizePhoneToE164 } from '@/lib/phoneNormalization';
+import { ConflictError } from './errors';
 
 function validateVendorPayload(payload: Record<string, unknown>): void {
   const required = ['vendor_name', 'phone', 'location'];
@@ -47,6 +49,22 @@ function validateVendorPayload(payload: Record<string, unknown>): void {
       throw new ValidationError('assigned_date must be a valid date.');
     }
   }
+}
+
+async function assertUniqueVendorPhone(connection: any, phone: string, excludeVendorId: string | null, actorRole?: string, country = 'GM'): Promise<void> {
+  const [rows] = await connection.execute(
+    `SELECT vendor_id, vendor_name, phone FROM vendors ${excludeVendorId ? 'WHERE vendor_id <> ?' : ''} FOR UPDATE`,
+    excludeVendorId ? [excludeVendorId] : [],
+  );
+  const normalized = normalizePhoneToE164(phone, country as any);
+  if (!normalized) throw new ValidationError('Enter a valid phone number for the selected country.');
+  const duplicate = (rows as any[]).find((row) => normalizePhoneToE164(String(row.phone ?? '')) === normalized);
+  if (!duplicate) return;
+  const canIdentify = actorRole === 'admin' || actorRole === 'super_admin' || actorRole === 'supervisor';
+  const message = canIdentify
+    ? `This phone number is already used by ${String(duplicate.vendor_name)} (${String(duplicate.vendor_id)}).`
+    : 'This phone number is already used by another vendor.';
+  throw new ConflictError(message);
 }
 
 function generateInventoryId(): string {
@@ -212,6 +230,7 @@ export async function createVendor(payload: Record<string, unknown>): Promise<Ve
     // Keep the sequence row as the concurrency gate, but repair stale counters
     // from the highest already-issued Vendor ID before allocating the next one.
     const sequence = await sequenceRepository.lockForUpdate('Vendors');
+    await assertUniqueVendorPhone(connection, String(payload.phone), null, typeof payload.actor_role === 'string' ? payload.actor_role : undefined, typeof payload.phone_country === 'string' ? payload.phone_country : 'GM');
     const [issuedVendorRows] = await connection.execute(
       "SELECT COALESCE(MAX(CAST(SUBSTRING(vendor_id, 2) AS UNSIGNED)), 0) AS last_issued FROM vendors WHERE vendor_id LIKE 'V%'",
     );
@@ -328,6 +347,10 @@ export async function updateVendor(
     );
     const current = (currentRows as any[])[0];
     if (!current) throw new NotFoundError('Vendor', vendorId);
+
+    if (updates.phone !== undefined && String(updates.phone) !== String(current.phone ?? '')) {
+      await assertUniqueVendorPhone(connection, String(updates.phone), vendorId, typeof payload.actor_role === 'string' ? payload.actor_role : undefined, typeof payload.phone_country === 'string' ? payload.phone_country : 'GM');
+    }
 
     if (updates.sales_rep_id !== undefined && updates.sales_rep_id !== null) {
       const [salesRepRows] = await connection.execute(

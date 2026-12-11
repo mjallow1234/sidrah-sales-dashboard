@@ -9,6 +9,7 @@ import { VendorLocationPanel } from '@/components/vendors/vendor-location-panel'
 import { useSearchParams } from 'next/navigation';
 import { getSafeReturnTo } from '@/lib/navigation/vendorNavigation';
 import { calculateVendorProductAccounts } from '@/lib/reporting/vendorProductBalances';
+import { cleanPhoneDisplay } from '@/lib/phoneNormalization';
 
 interface VendorDetailsShellProps {
   vendorId: string;
@@ -124,7 +125,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
               <p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Vendor details</p>
               <h1 className="mt-2 text-2xl font-semibold text-slate-900">{vendor.vendor_name}</h1>
               <p className="mt-1 text-sm font-medium text-sidrah-700">Vendor ID: {vendor.vendor_id}{vendor.secondary_vendor_id ? ` · Secondary ID: ${vendor.secondary_vendor_id}` : ''}</p>
-              <p className="mt-1 text-sm text-slate-600">{vendor.location} • {vendor.phone}</p>
+              <p className="mt-1 text-sm text-slate-600">{vendor.location} • {cleanPhoneDisplay(vendor.phone)}</p>
               <p className="mt-1 text-sm text-slate-600">Acquired By: {vendor.acquired_by_name || 'Not specified'}</p>
               <p className="mt-1 text-sm text-slate-600">Vendor Type: {vendor.vendor_type_name || 'Not specified'}</p>
               <p className="mt-1 text-sm text-slate-600">Status: {vendor.status_name || vendor.status}</p>

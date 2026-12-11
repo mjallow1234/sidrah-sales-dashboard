@@ -11,6 +11,7 @@ import { vendorHref } from '@/lib/navigation/vendorNavigation';
 import { BulkVendorAssignment } from './bulk-vendor-assignment';
 import { useAcquiredByAgentsQuery, useVendorTypesQuery } from '@/lib/hooks/vendorManagementQueries';
 import { VendorFilterCards } from './vendor-filter-cards';
+import { cleanPhoneDisplay } from '@/lib/phoneNormalization';
 
 interface PaginatedResult<T> {
   status: string;
@@ -178,7 +179,7 @@ export function VendorList() {
                 <div>
                   <p className="font-semibold text-slate-900">{vendor.vendor_name ?? vendor.vendor_id}</p>
                   {vendor.secondary_vendor_id ? <p className="mt-1 text-sm font-medium text-sidrah-700">Vendor ID: {vendor.vendor_id} · Secondary ID: {vendor.secondary_vendor_id}</p> : null}
-                  <p className="mt-1 text-sm text-slate-600">{vendor.location ?? ''}{vendor.location && vendor.phone ? ' • ' : ''}{vendor.phone ?? ''}</p>
+                  <p className="mt-1 text-sm text-slate-600">{vendor.location ?? ''}{vendor.location && vendor.phone ? ' • ' : ''}{vendor.phone ? cleanPhoneDisplay(vendor.phone) : ''}</p>
                   <p className="mt-1 text-sm text-slate-600">Acquired By: {vendor.acquired_by_name || 'Not specified'}</p>
                   <p className="mt-1 text-sm text-slate-600">Vendor Type: {vendor.vendor_type_name || 'Not specified'}</p>
                   <p className="mt-1 flex items-center gap-2 text-sm text-slate-600"><span aria-hidden="true" className={`inline-block h-2.5 w-2.5 rounded-full ${vendor.status === 'inactive' ? 'bg-rose-500' : vendor.status === 'active' ? 'bg-emerald-500' : 'bg-amber-400'}`} />Status: {vendor.status_name || vendor.status}</p>

@@ -126,6 +126,7 @@ export async function fetchVendorById(vendorId: string): Promise<Vendor | undefi
 export async function createVendor(payload: {
   vendor_name: string;
   phone: string;
+  phone_country?: string;
   location: string;
   status: string;
   sales_rep_id?: string;
@@ -150,6 +151,7 @@ export async function createVendor(payload: {
 export async function updateVendor(id: string, payload: Partial<{
   vendor_name: string;
   phone: string;
+  phone_country?: string;
   location: string;
   sales_rep_id?: string | null;
   acquired_by?: string | null;

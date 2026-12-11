@@ -104,6 +104,7 @@ export async function PUT(request: NextRequest) {
       ...payload,
       acquired_by_eligible: true,
       updated_by: session.userId,
+      actor_role: session.role,
     });
     return Response.json({ status: 'success', data: vendor });
   } catch (error: unknown) {
