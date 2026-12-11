@@ -286,7 +286,7 @@ test('create, edit, and backfill share the Vendors ID-sequence lock before alloc
   const service = read('src/services/vendorService.ts');
   const create = service.slice(service.indexOf('export async function createVendor('), service.indexOf('export async function updateVendor('));
   const update = service.slice(service.indexOf('export async function updateVendor('));
-  assert.ok(create.indexOf("incrementAndGetCurrentValue('Vendors')") < create.indexOf('allocateSecondaryVendorId('));
+  assert.ok(create.indexOf("lockForUpdate('Vendors')") < create.indexOf('allocateSecondaryVendorId('));
   assert.ok(update.indexOf("lockForUpdate('Vendors')") < update.indexOf('SELECT vendor_type_id, acquired_by, secondary_vendor_id FROM vendors WHERE vendor_id = ? FOR UPDATE'));
   const idSequenceRepository = read('src/repositories/IdSequenceRepository.ts');
   assert.match(idSequenceRepository, /lockForUpdate\(entityName: string\)[\s\S]*FOR UPDATE/);

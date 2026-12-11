@@ -56,6 +56,7 @@ function mapVendorRow(row: any): Vendor {
     last_updated: formatDateTimeValue(row.last_updated),
     status: String(row.status) as Vendor['status'],
     created_by: row.created_by === null ? undefined : String(row.created_by),
+    created_by_name: row.created_by_name === null || row.created_by_name === undefined ? undefined : String(row.created_by_name),
     updated_by: row.updated_by === null ? undefined : String(row.updated_by),
     last_visit_date: row.last_visit_date === null || row.last_visit_date === undefined ? null : formatDateValue(row.last_visit_date),
   };
@@ -128,11 +129,12 @@ export async function GET(request: NextRequest) {
     const [countRows] = await dbQuery<{ total: number }[]>(countSql, params);
     const total = countRows.length > 0 ? Number(countRows[0].total) : 0;
 
-    let sql = `SELECT v.vendor_id, v.secondary_vendor_id, v.vendor_name, v.phone, v.location, v.location_latitude, v.location_longitude, v.location_updated_at, v.location_updated_by, location_user.name AS location_updated_by_name, v.sales_rep_id, v.acquired_by, acquired_name.name AS acquired_by_name, v.vendor_type_id, vt.name AS vendor_type_name, v.assigned_date, v.assigned_by, v.date_created, v.last_updated, v.status, vs.name AS status_name, v.created_by, v.updated_by, latest_visit.latest_visit_date AS last_visit_date
+    let sql = `SELECT v.vendor_id, v.secondary_vendor_id, v.vendor_name, v.phone, v.location, v.location_latitude, v.location_longitude, v.location_updated_at, v.location_updated_by, location_user.name AS location_updated_by_name, v.sales_rep_id, v.acquired_by, acquired_name.name AS acquired_by_name, v.vendor_type_id, vt.name AS vendor_type_name, v.assigned_date, v.assigned_by, v.date_created, v.last_updated, v.status, vs.name AS status_name, v.created_by, creator_user.name AS created_by_name, v.updated_by, latest_visit.latest_visit_date AS last_visit_date
       FROM vendors v LEFT JOIN acquired_by_names acquired_name ON acquired_name.acquired_by_id = v.acquired_by
       LEFT JOIN vendor_types vt ON vt.vendor_type_id = v.vendor_type_id
       LEFT JOIN vendor_statuses vs ON vs.status_id = v.status
       LEFT JOIN app_users location_user ON location_user.user_id = v.location_updated_by
+      LEFT JOIN app_users creator_user ON creator_user.user_id = v.created_by
       ${latestVisitJoin}
       ${whereClause}
       ORDER BY v.vendor_id ASC`;
@@ -165,8 +167,9 @@ export async function POST(request: NextRequest) {
     if (isAgentRole(session.role) && payload.sales_rep_id) {
       return forbiddenResponse();
     }
+    const { created_by: _ignoredCreatedBy, date_created: _ignoredDateCreated, ...vendorPayload } = payload;
     const vendor = await createVendor({
-      ...payload,
+      ...vendorPayload,
       acquired_by: payload.acquired_by,
       acquired_by_eligible: true,
       assigned_by: payload.sales_rep_id ? session.userId || 'system' : payload.assigned_by,

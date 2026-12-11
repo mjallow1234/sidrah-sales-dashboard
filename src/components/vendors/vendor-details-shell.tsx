@@ -128,6 +128,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
               <p className="mt-1 text-sm text-slate-600">Acquired By: {vendor.acquired_by_name || 'Not specified'}</p>
               <p className="mt-1 text-sm text-slate-600">Vendor Type: {vendor.vendor_type_name || 'Not specified'}</p>
               <p className="mt-1 text-sm text-slate-600">Status: {vendor.status_name || vendor.status}</p>
+              <p className="mt-1 text-sm text-slate-600">Created By: {vendor.created_by_name || vendor.created_by || 'Not recorded'} · Created On: {vendor.date_created || 'Not recorded'}</p>
             </div>
             {canEditVendor ? (
               <Link

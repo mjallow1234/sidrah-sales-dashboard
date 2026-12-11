@@ -209,8 +209,19 @@ export async function createVendor(payload: Record<string, unknown>): Promise<Ve
     );
     if ((statusRows as unknown[]).length === 0) throw new ValidationError('Invalid vendor status.');
 
-    const sequence = await sequenceRepository.incrementAndGetCurrentValue('Vendors');
-    const vendorId = `${sequence.prefix}${String(sequence.next_value).padStart(3, '0')}`;
+    // Keep the sequence row as the concurrency gate, but repair stale counters
+    // from the highest already-issued Vendor ID before allocating the next one.
+    const sequence = await sequenceRepository.lockForUpdate('Vendors');
+    const [issuedVendorRows] = await connection.execute(
+      "SELECT COALESCE(MAX(CAST(SUBSTRING(vendor_id, 2) AS UNSIGNED)), 0) AS last_issued FROM vendors WHERE vendor_id LIKE 'V%'",
+    );
+    const nextVendorNumber = Math.max(Number(sequence.next_value) || 0, Number((issuedVendorRows as any[])[0]?.last_issued || 0) + 1);
+    await connection.execute(
+      'UPDATE id_sequences SET next_value = ? WHERE entity_name = ?',
+      [nextVendorNumber + 1, 'Vendors'],
+    );
+    const allocatedSequence = { ...sequence, next_value: nextVendorNumber };
+    const vendorId = `${allocatedSequence.prefix}${String(allocatedSequence.next_value).padStart(3, '0')}`;
     const secondaryVendorId = await allocateSecondaryVendorId(connection, vendorTypeId, acquiredBy, vendorId);
     const createdBy = typeof payload.created_by === 'string' ? payload.created_by : null;
     const assignedDate = salesRepId

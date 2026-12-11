@@ -29,6 +29,7 @@ export interface Vendor {
   status: string;
   status_name?: string;
   created_by?: string;
+  created_by_name?: string;
   updated_by?: string;
   location_latitude?: number | null;
   location_longitude?: number | null;
