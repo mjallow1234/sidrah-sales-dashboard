@@ -16,6 +16,8 @@ export interface VendorLocationData {
   pending_request?: VendorLocationRequest | null;
 }
 
+export interface VendorLocationConfiguration { configured: string[]; historical: string[]; }
+
 export async function getVendorLocation(vendorId: string): Promise<VendorLocationData> {
   return parse<VendorLocationData>(await fetch(`/api/vendors/${encodeURIComponent(vendorId)}/location`), 'Unable to load vendor location.');
 }
@@ -29,5 +31,12 @@ export async function getPendingVendorLocationRequests(): Promise<VendorLocation
 }
 
 export async function decideVendorLocationRequest(requestId: string, action: 'approve' | 'reject', reason?: string): Promise<VendorLocationRequest> {
-  return parse<VendorLocationRequest>(await fetch(`/api/vendor-location-requests/${encodeURIComponent(requestId)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, reason }) }), 'Unable to decide location request.');
+  return parse<VendorLocationRequest>(await fetch(`/api/vendor-location-requests/${encodeURIComponent(requestId)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, reason }) }), 'Unable to decide vendor location request.');
+}
+
+export async function getVendorLocationConfiguration(): Promise<VendorLocationConfiguration> {
+  const response = await fetch('/api/vendor-locations/options');
+  const body = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(body?.message || 'Unable to load vendor locations.');
+  return body.data as VendorLocationConfiguration;
 }

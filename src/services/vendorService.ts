@@ -12,6 +12,7 @@ import { ValidationError, NotFoundError, ServiceError } from './errors';
 import { formatSecondaryVendorId, getSecondaryVendorPrefix, VENDOR_CATEGORY_CODES } from '@/lib/vendorSecondaryId';
 import { normalizePhoneToE164 } from '@/lib/phoneNormalization';
 import { ConflictError } from './errors';
+import { getPublishedVendorLocationOptions } from './formDefinitionService';
 
 function validateVendorPayload(payload: Record<string, unknown>): void {
   const required = ['vendor_name', 'phone', 'location'];
@@ -270,6 +271,9 @@ export async function createVendor(payload: Record<string, unknown>): Promise<Ve
     const vendorTypeId = typeof payload.vendor_type_id === 'string' && payload.vendor_type_id !== ''
       ? payload.vendor_type_id
       : null;
+    const location = String(payload.location).trim();
+    const locationOptions = await getPublishedVendorLocationOptions(connection);
+    if (locationOptions.length > 0 && !locationOptions.includes(location)) throw new ValidationError('Select a published Vendor Location option.');
 
     if (salesRepId) {
       const [salesRepRows] = await connection.execute(
@@ -336,7 +340,7 @@ export async function createVendor(payload: Record<string, unknown>): Promise<Ve
       secondary_vendor_id: secondaryVendorId,
       vendor_name: String(payload.vendor_name),
       phone: String(payload.phone),
-      location: String(payload.location),
+      location,
       sales_rep_id: salesRepId ?? undefined,
       acquired_by: acquiredBy ?? undefined,
       vendor_type_id: vendorTypeId,
@@ -423,11 +427,17 @@ export async function updateVendor(
     // Match create/backfill lock order so eligibility checks cannot race an allocation.
     await new IdSequenceRepository(connection).lockForUpdate('Vendors');
     const [currentRows] = await connection.execute(
-      'SELECT vendor_type_id, acquired_by, secondary_vendor_id FROM vendors WHERE vendor_id = ? FOR UPDATE',
+      'SELECT location, vendor_type_id, acquired_by, secondary_vendor_id FROM vendors WHERE vendor_id = ? FOR UPDATE',
       [vendorId],
     );
     const current = (currentRows as any[])[0];
     if (!current) throw new NotFoundError('Vendor', vendorId);
+
+    if (updates.location !== undefined && String(updates.location).trim() !== String(current.location ?? '').trim()) {
+      const locationOptions = await getPublishedVendorLocationOptions(connection);
+      if (locationOptions.length > 0 && !locationOptions.includes(String(updates.location).trim())) throw new ValidationError('Select a published Vendor Location option.');
+      updates.location = String(updates.location).trim();
+    }
 
     if (updates.phone !== undefined && String(updates.phone) !== String(current.phone ?? '')) {
       await assertUniqueVendorPhone(connection, String(updates.phone), vendorId, typeof payload.actor_role === 'string' ? payload.actor_role : undefined, typeof payload.phone_country === 'string' ? payload.phone_country : 'GM');

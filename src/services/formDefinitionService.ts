@@ -4,6 +4,9 @@ import { isAdminRole, type AppUserRole } from '@/lib/authorization';
 import type { FormDefinition, FormFieldDefinition, FormFieldType } from '@/lib/types/forms';
 import { FormDefinitionRepository } from '@/repositories/FormDefinitionRepository';
 import { ValidationError, NotFoundError } from './errors';
+import type { RepositoryDbClient } from '@/repositories/types';
+
+export const VENDOR_LOCATION_FORM_KEY = 'vendor-location';
 
 const fieldTypes = new Set<string>(['short_text','long_text','number','phone','email','date','dropdown','radio','checkboxes','yes_no']);
 const statuses = new Set(['draft','published','archived']);
@@ -17,7 +20,7 @@ const id = (prefix: string) => `${prefix}_${randomUUID().replace(/-/g, '').slice
 const now = () => new Date().toISOString().slice(0, 19).replace('T', ' ');
 const clean = (value: unknown, name: string, required = false): string | null => { if (value == null || String(value).trim() === '') { if (required) throw new ValidationError(`${name} is required.`); return null; } return String(value).trim(); };
 function assertAdmin(role: AppUserRole | string | undefined): void { if (!isAdminRole(role)) throw new Error('Forbidden'); }
-function normalizeFields(input: unknown): Array<Omit<FormFieldDefinition, 'field_id' | 'order_index'> & { field_id?: string; order_index?: number }> {
+function normalizeFields(input: unknown, allowEmptyDropdown = false): Array<Omit<FormFieldDefinition, 'field_id' | 'order_index'> & { field_id?: string; order_index?: number }> {
   if (!Array.isArray(input)) throw new ValidationError('fields must be an array.');
   const keys = new Set<string>();
   return input.map((raw, index) => {
@@ -30,24 +33,112 @@ function normalizeFields(input: unknown): Array<Omit<FormFieldDefinition, 'field
     if (keys.has(fieldKey)) throw new ValidationError(`Field key ${fieldKey} is duplicated.`);
     keys.add(fieldKey);
     const options = Array.isArray(value.options) ? value.options.map(String).map(v => v.trim()).filter(Boolean) : [];
-    if ((fieldType === 'dropdown' || fieldType === 'radio' || fieldType === 'checkboxes') && options.length === 0) throw new ValidationError(`${label} requires at least one option.`);
+    if ((fieldType === 'dropdown' || fieldType === 'radio' || fieldType === 'checkboxes') && options.length === 0 && !allowEmptyDropdown) throw new ValidationError(`${label} requires at least one option.`);
     return { field_id: value.field_id ? String(value.field_id) : undefined, field_key: fieldKey, field_type: fieldType as FormFieldType, label, is_required: Boolean(value.is_required), placeholder: clean(value.placeholder, 'placeholder'), help_text: clean(value.help_text, 'help text'), options, is_protected: Boolean(value.is_protected), system_key: clean(value.system_key, 'system key'), order_index: index };
   });
 }
 async function writeFields(repo: FormDefinitionRepository, versionId: string, fields: ReturnType<typeof normalizeFields>) { for (let i = 0; i < fields.length; i += 1) { const field = fields[i]; await repo.createField({ field_id: id('FIELD'), form_version_id: versionId, field_key: field.field_key, field_type: field.field_type, label: field.label, order_index: i, is_required: field.is_required, placeholder: field.placeholder ?? null, help_text: field.help_text ?? null, options_json: field.options?.length ? JSON.stringify(field.options) : null, is_protected: field.is_protected, system_key: field.system_key ?? null }); } }
 
-export async function listForms(role: AppUserRole | string | undefined): Promise<FormDefinition[]> { assertAdmin(role); return new FormDefinitionRepository(getPool()).list(); }
+async function ensureVendorLocationForm(): Promise<void> {
+  const pool = getPool();
+  try { await new FormDefinitionRepository(pool).findByKey(VENDOR_LOCATION_FORM_KEY); return; } catch { /* first access on an existing installation */ }
+  const [admins] = await pool.execute<any[]>("SELECT user_id FROM app_users WHERE role IN ('admin','super_admin') AND status = 'active' ORDER BY user_id LIMIT 1");
+  if (!admins.length) throw new ValidationError('No active administrator is available to initialize Vendor Locations.');
+  const actor = String(admins[0].user_id); const timestamp = now(); const formId = id('FORM'); const versionId = id('FORMV');
+  await transaction(async connection => {
+    const repo = new FormDefinitionRepository(connection);
+    try { await repo.findByKey(VENDOR_LOCATION_FORM_KEY); return; } catch { /* another request may have initialized it */ }
+    await repo.createDefinition({ form_id: formId, form_key: VENDOR_LOCATION_FORM_KEY, name: 'Vendor Locations', description: 'Approved locations available for future vendor selection.', form_type: 'vendor_location', status: 'published', created_by: actor, updated_by: actor, created_at: timestamp, updated_at: timestamp });
+    await repo.createVersion({ form_version_id: versionId, form_id: formId, version_number: 1, status: 'published', created_by: actor, created_at: timestamp, published_at: timestamp });
+    await repo.createField({ field_id: id('FIELD'), form_version_id: versionId, field_key: 'location', field_type: 'dropdown', label: 'Vendor Location', order_index: 0, is_required: true, placeholder: 'Select a location', help_text: 'Only published options are available for new or changed vendor locations.', options_json: null, is_protected: true, system_key: 'location' });
+  });
+}
+
+function validateVendorLocationFields(fields: ReturnType<typeof normalizeFields>): void {
+  if (fields.length !== 1 || fields[0].field_key !== 'location' || fields[0].system_key !== 'location' || fields[0].field_type !== 'dropdown' || !fields[0].is_required || !fields[0].is_protected) throw new ValidationError('Vendor Location configuration must keep its protected required dropdown field.');
+  if (new Set(fields[0].options ?? []).size !== (fields[0].options ?? []).length) throw new ValidationError('Vendor Location options must be unique.');
+}
+
+export async function getPublishedVendorLocationOptions(db: RepositoryDbClient = getPool()): Promise<string[]> {
+  let form: FormDefinition;
+  try { form = await new FormDefinitionRepository(db).findByKey(VENDOR_LOCATION_FORM_KEY); } catch {
+    await ensureVendorLocationForm();
+    form = await new FormDefinitionRepository(db).findByKey(VENDOR_LOCATION_FORM_KEY);
+  }
+  const field = form.published?.fields.find(item => item.system_key === 'location' || item.field_key === 'location');
+  return field?.options ?? [];
+}
+
+export async function getVendorLocationConfiguration(): Promise<{ configured: string[]; historical: string[] }> {
+  await ensureVendorLocationForm();
+  const configured = await getPublishedVendorLocationOptions();
+  const [rows] = await getPool().execute<any[]>("SELECT DISTINCT TRIM(location) AS location FROM vendors WHERE location IS NOT NULL AND TRIM(location) <> '' ORDER BY location");
+  return { configured, historical: rows.map(row => String(row.location)).filter(location => !configured.includes(location)) };
+}
+
+export async function listExistingVendorLocations(): Promise<Array<{ location: string; vendor_count: number }>> {
+  const [rows] = await getPool().execute<any[]>("SELECT location, COUNT(*) AS vendor_count FROM vendors WHERE location IS NOT NULL AND location <> '' GROUP BY location ORDER BY location ASC");
+  return rows.map(row => ({ location: String(row.location), vendor_count: Number(row.vendor_count ?? 0) }));
+}
+
+export async function importExistingVendorLocations(formId: string, locations: unknown, actor: string, role: AppUserRole | string | undefined): Promise<FormDefinition> {
+  assertAdmin(role);
+  if (!Array.isArray(locations) || locations.length === 0) throw new ValidationError('Select at least one existing location.');
+  const requested = [...new Set(locations.map(value => String(value)))];
+  const timestamp = now();
+  await transaction(async connection => {
+    const repo = new FormDefinitionRepository(connection);
+    const current = await repo.findById(formId);
+    if (current.form_key !== VENDOR_LOCATION_FORM_KEY) throw new ValidationError('Locations can only be imported into the protected Vendor Location configuration.');
+    const placeholders = requested.map(() => '?').join(',');
+    const [rows] = await connection.execute<any[]>(`SELECT location FROM vendors WHERE location IN (${placeholders}) GROUP BY location`, requested);
+    const existing = rows.map(row => String(row.location));
+    if (!existing.length) throw new ValidationError('None of the selected locations still exist.');
+    const source = current.draft ?? current.published;
+    const currentField = source?.fields.find(field => field.field_key === 'location');
+    const options = [...new Set([...(currentField?.options ?? []), ...existing])].sort((a, b) => a.localeCompare(b));
+    let draft = current.draft;
+    if (!draft) {
+      const versionId = id('FORMV');
+      await repo.createVersion({ form_version_id: versionId, form_id: formId, version_number: (current.versions[0]?.version_number ?? 0) + 1, status: 'draft', created_by: actor, created_at: timestamp });
+      draft = { form_version_id: versionId, form_id: formId, version_number: (current.versions[0]?.version_number ?? 0) + 1, status: 'draft', fields: [], created_at: timestamp };
+    }
+    await repo.deleteDraftFields(draft.form_version_id);
+    await writeFields(repo, draft.form_version_id, [{ field_id: currentField?.field_id, field_key: 'location', field_type: 'dropdown', label: currentField?.label ?? 'Vendor Location', order_index: 0, is_required: true, placeholder: currentField?.placeholder ?? 'Select a location', help_text: currentField?.help_text ?? 'Only published options are available for new or changed vendor locations.', options, is_protected: true, system_key: 'location' }]);
+    await repo.updateDefinition(formId, { name: current.name, description: current.description ?? null, status: 'draft', updated_by: actor, updated_at: timestamp });
+  });
+  return new FormDefinitionRepository(getPool()).findById(formId);
+}
+
+export async function listForms(role: AppUserRole | string | undefined): Promise<FormDefinition[]> { assertAdmin(role); await ensureVendorLocationForm(); return new FormDefinitionRepository(getPool()).list(); }
 export async function getForm(formId: string, role: AppUserRole | string | undefined): Promise<FormDefinition> { assertAdmin(role); return new FormDefinitionRepository(getPool()).findById(formId); }
 export async function createForm(payload: { name?: unknown; form_key?: unknown; description?: unknown; fields?: unknown }, actor: string, role: AppUserRole | string | undefined): Promise<FormDefinition> {
-  assertAdmin(role); const name = clean(payload.name, 'name', true)!; const key = clean(payload.form_key, 'form_key', true)!.toLowerCase().replace(/[^a-z0-9_-]/g, '-'); if (key === 'crm-lead') throw new ValidationError('The canonical CRM Lead form already has a protected identity.'); const fields = normalizeFields(payload.fields ?? []); const timestamp = now(); const formId = id('FORM'); const versionId = id('FORMV');
+  assertAdmin(role); const name = clean(payload.name, 'name', true)!; const key = clean(payload.form_key, 'form_key', true)!.toLowerCase().replace(/[^a-z0-9_-]/g, '-'); if (key === 'crm-lead' || key === VENDOR_LOCATION_FORM_KEY) throw new ValidationError('This protected form identity is managed by the platform.'); const fields = normalizeFields(payload.fields ?? []); const timestamp = now(); const formId = id('FORM'); const versionId = id('FORMV');
   await transaction(async connection => { const repo = new FormDefinitionRepository(connection); await repo.createDefinition({ form_id: formId, form_key: key, name, description: clean(payload.description, 'description'), form_type: 'standalone', status: 'draft', created_by: actor, updated_by: actor, created_at: timestamp, updated_at: timestamp }); await repo.createVersion({ form_version_id: versionId, form_id: formId, version_number: 1, status: 'draft', created_by: actor, created_at: timestamp }); await writeFields(repo, versionId, fields); });
   return new FormDefinitionRepository(getPool()).findById(formId);
 }
 export async function saveDraft(formId: string, payload: { name?: unknown; description?: unknown; fields?: unknown }, actor: string, role: AppUserRole | string | undefined): Promise<FormDefinition> {
-  assertAdmin(role); const fields = normalizeFields(payload.fields ?? []); const timestamp = now(); await transaction(async connection => { const repo = new FormDefinitionRepository(connection); const current = await repo.findById(formId); if (current.form_key === 'crm-lead') validateCrmLeadFields(fields); let draft = current.draft; if (!draft) { const source = current.published; const versionNumber = (current.versions[0]?.version_number ?? 0) + 1; const versionId = id('FORMV'); await repo.createVersion({ form_version_id: versionId, form_id: formId, version_number: versionNumber, status: 'draft', created_by: actor, created_at: timestamp }); draft = { form_version_id: versionId, form_id: formId, version_number: versionNumber, status: 'draft', fields: source?.fields ?? [], created_at: timestamp }; }
+  assertAdmin(role); const current = await new FormDefinitionRepository(getPool()).findById(formId); const fields = normalizeFields(payload.fields ?? [], current.form_key === VENDOR_LOCATION_FORM_KEY); const timestamp = now(); await transaction(async connection => { const repo = new FormDefinitionRepository(connection); const lockedCurrent = await repo.findById(formId); if (lockedCurrent.form_key === 'crm-lead') validateCrmLeadFields(fields); if (lockedCurrent.form_key === VENDOR_LOCATION_FORM_KEY) validateVendorLocationFields(fields); let draft = lockedCurrent.draft; if (!draft) { const source = lockedCurrent.published; const versionNumber = (lockedCurrent.versions[0]?.version_number ?? 0) + 1; const versionId = id('FORMV'); await repo.createVersion({ form_version_id: versionId, form_id: formId, version_number: versionNumber, status: 'draft', created_by: actor, created_at: timestamp }); draft = { form_version_id: versionId, form_id: formId, version_number: versionNumber, status: 'draft', fields: source?.fields ?? [], created_at: timestamp }; }
     await repo.deleteDraftFields(draft.form_version_id); await writeFields(repo, draft.form_version_id, fields); await repo.updateDefinition(formId, { name: clean(payload.name, 'name', true)!, description: clean(payload.description, 'description'), status: 'draft', updated_by: actor, updated_at: timestamp }); }); return new FormDefinitionRepository(getPool()).findById(formId);
 }
-export async function publishForm(formId: string, actor: string, role: AppUserRole | string | undefined): Promise<FormDefinition> { assertAdmin(role); const timestamp = now(); await transaction(async connection => { const repo = new FormDefinitionRepository(connection); const form = await repo.findById(formId); if (!form.draft) throw new ValidationError('A draft version is required before publishing.'); await repo.archivePublished(formId); await repo.updateVersion(form.draft.form_version_id, 'published', timestamp); await repo.updateDefinition(formId, { name: form.name, description: form.description ?? null, status: 'published', updated_by: actor, updated_at: timestamp }); }); return new FormDefinitionRepository(getPool()).findById(formId); }
+export async function publishForm(formId: string, actor: string, role: AppUserRole | string | undefined): Promise<FormDefinition> {
+  assertAdmin(role);
+  const timestamp = now();
+  await transaction(async connection => {
+    const repo = new FormDefinitionRepository(connection);
+    const form = await repo.findById(formId);
+    if (!form.draft) throw new ValidationError('A draft version is required before publishing.');
+    if (form.form_key === VENDOR_LOCATION_FORM_KEY) {
+      const field = form.draft.fields.find(item => item.field_key === 'location');
+      if (!field?.options?.length) throw new ValidationError('Add at least one Vendor Location before publishing.');
+      validateVendorLocationFields(form.draft.fields);
+    }
+    await repo.archivePublished(formId);
+    await repo.updateVersion(form.draft.form_version_id, 'published', timestamp);
+    await repo.updateDefinition(formId, { name: form.name, description: form.description ?? null, status: 'published', updated_by: actor, updated_at: timestamp });
+  });
+  return new FormDefinitionRepository(getPool()).findById(formId);
+}
 export async function getPublishedForm(formKey: string): Promise<FormDefinition> { const form = await new FormDefinitionRepository(getPool()).findByKey(formKey); if (!form.published) throw new NotFoundError('Published form', formKey); return form; }
 
 function validateCrmLeadFields(fields: ReturnType<typeof normalizeFields>): void {

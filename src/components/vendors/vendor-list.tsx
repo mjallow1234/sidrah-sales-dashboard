@@ -11,6 +11,7 @@ import { vendorHref } from '@/lib/navigation/vendorNavigation';
 import { BulkVendorAssignment } from './bulk-vendor-assignment';
 import { BulkVendorAccountability } from './bulk-vendor-accountability';
 import { useAcquiredByAgentsQuery, useVendorTypesQuery } from '@/lib/hooks/vendorManagementQueries';
+import { useVendorLocationConfigurationQuery } from '@/lib/hooks/vendorLocationOptionsQueries';
 import { VendorFilterCards } from './vendor-filter-cards';
 import { cleanPhoneDisplay } from '@/lib/phoneNormalization';
 
@@ -35,6 +36,7 @@ export function VendorList() {
   const salesRepsQuery = useSalesRepsQuery(isAdmin);
   const acquiredByQuery = useAcquiredByAgentsQuery(isAdmin);
   const vendorTypesQuery = useVendorTypesQuery(isAdmin);
+  const locationConfigurationQuery = useVendorLocationConfigurationQuery(isAdmin);
   const [openFilter, setOpenFilter] = useState<string | null>(null);
   const [corrections, setCorrections] = useState<SecondaryIdCorrection[] | null>(null);
   const pathname = usePathname();
@@ -159,7 +161,7 @@ export function VendorList() {
         </section>
       ) : null}
       <SearchBar value={searchInput} placeholder="Search by ID, name, phone, or location" onChange={(event) => handleSearchChange(event.target.value)} />
-      {isAdmin ? <VendorFilterCards status={statusFilter} location={location} vendorTypeId={vendorTypeFilter} vendorTypeName={vendorTypesQuery.data?.find((item) => item.vendor_type_id === vendorTypeFilter)?.name} acquiredBy={acquiredByFilter} acquiredByName={acquiredByQuery.data?.find((item) => item.acquired_by_id === acquiredByFilter)?.name} salesRepId={salesRepId} salesRepName={salesRepsQuery.data?.find((item) => item.sales_rep_id === salesRepId)?.name} vendorTypes={(vendorTypesQuery.data ?? []).map((item) => ({ value: item.vendor_type_id, label: item.name }))} acquiredByOptions={(acquiredByQuery.data ?? []).map((item) => ({ value: item.acquired_by_id, label: item.name }))} salesRepOptions={(salesRepsQuery.data ?? []).map((item) => ({ value: item.sales_rep_id, label: item.name }))} onChange={changeFilter} onReset={resetFilters} /> : null}
+      {isAdmin ? <VendorFilterCards status={statusFilter} location={location} vendorTypeId={vendorTypeFilter} vendorTypeName={vendorTypesQuery.data?.find((item) => item.vendor_type_id === vendorTypeFilter)?.name} acquiredBy={acquiredByFilter} acquiredByName={acquiredByQuery.data?.find((item) => item.acquired_by_id === acquiredByFilter)?.name} salesRepId={salesRepId} salesRepName={salesRepsQuery.data?.find((item) => item.sales_rep_id === salesRepId)?.name} vendorTypes={(vendorTypesQuery.data ?? []).map((item) => ({ value: item.vendor_type_id, label: item.name }))} acquiredByOptions={(acquiredByQuery.data ?? []).map((item) => ({ value: item.acquired_by_id, label: item.name }))} salesRepOptions={(salesRepsQuery.data ?? []).map((item) => ({ value: item.sales_rep_id, label: item.name }))} locationOptions={[...(locationConfigurationQuery.data?.configured ?? []), ...(locationConfigurationQuery.data?.historical ?? [])].map((item) => ({ value: item, label: item }))} onChange={changeFilter} onReset={resetFilters} /> : null}
       {isLoading ? (
         <div className="rounded-3xl border border-slate-200 bg-white p-4 text-slate-500">Loading vendors…</div>
       ) : isError ? (
