@@ -37,3 +37,18 @@ test('form list reports API failures instead of showing an empty list', () => {
   assert.match(list, /query\.isError/);
   assert.match(list, /Unable to load forms/);
 });
+
+test('location correction is admin-only, previewable, transactional, and audited', () => {
+  const route = read('src/app/api/form-definitions/[formId]/correct-locations/route.ts');
+  const service = read('src/services/formDefinitionService.ts');
+  const builder = read('src/components/forms-builder/form-builder.tsx');
+  assert.match(route, /isAdminRole/);
+  assert.match(route, /previewVendorLocationCorrection/);
+  assert.match(service, /SELECT vendor_id, vendor_name, location FROM vendors/);
+  assert.match(service, /FOR UPDATE/);
+  assert.match(service, /UPDATE vendors SET location =/);
+  assert.match(service, /bulk_location_correction/);
+  assert.match(builder, /Correct Existing Locations/);
+  assert.match(builder, /Preview Correction/);
+  assert.match(builder, /Confirm Correction/);
+});

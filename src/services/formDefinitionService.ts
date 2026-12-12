@@ -76,9 +76,63 @@ export async function getVendorLocationConfiguration(): Promise<{ configured: st
   return { configured, historical: rows.map(row => String(row.location)).filter(location => !configured.includes(location)) };
 }
 
-export async function listExistingVendorLocations(): Promise<Array<{ location: string; vendor_count: number }>> {
-  const [rows] = await getPool().execute<any[]>("SELECT location, COUNT(*) AS vendor_count FROM vendors WHERE location IS NOT NULL AND location <> '' GROUP BY location ORDER BY location ASC");
+export async function listExistingVendorLocations(search?: unknown): Promise<Array<{ location: string; vendor_count: number }>> {
+  const value = typeof search === 'string' ? search.trim() : '';
+  const [rows] = await getPool().execute<any[]>(`SELECT location, COUNT(*) AS vendor_count FROM vendors WHERE location IS NOT NULL AND location <> '' ${value ? 'AND location LIKE ?' : ''} GROUP BY location ORDER BY location ASC`, value ? [`%${value}%`] : []);
   return rows.map(row => ({ location: String(row.location), vendor_count: Number(row.vendor_count ?? 0) }));
+}
+
+export interface VendorLocationCorrection {
+  vendor_id: string;
+  vendor_name: string;
+  current_location: string;
+  new_location: string;
+}
+
+async function findLocationCorrectionVendors(connection: any, sourceLocations: string[], targetLocation: string, lock = false): Promise<VendorLocationCorrection[]> {
+  const placeholders = sourceLocations.map(() => '?').join(',');
+  const [rows] = await connection.execute(`SELECT vendor_id, vendor_name, location FROM vendors WHERE location IN (${placeholders}) AND location <> ? ORDER BY location ASC, vendor_id ASC${lock ? ' FOR UPDATE' : ''}`, [...sourceLocations, targetLocation]);
+  return (rows as any[]).map((row: any) => ({ vendor_id: String(row.vendor_id), vendor_name: String(row.vendor_name), current_location: String(row.location), new_location: targetLocation }));
+}
+
+async function validateLocationCorrectionTarget(connection: any, targetLocation: string): Promise<void> {
+  const options = await getPublishedVendorLocationOptions(connection);
+  if (!options.length) throw new ValidationError('Publish at least one Vendor Location before correcting locations.');
+  if (!options.includes(targetLocation)) throw new ValidationError('Select a published Vendor Location as the correction target.');
+}
+
+async function assertVendorLocationForm(formId: string, connection: any): Promise<void> {
+  const form = await new FormDefinitionRepository(connection).findById(formId);
+  if (form.form_key !== VENDOR_LOCATION_FORM_KEY) throw new ValidationError('Location corrections are only available for the protected Vendor Location configuration.');
+}
+
+export async function previewVendorLocationCorrection(formId: string, sourceLocations: unknown, targetLocation: unknown, role: AppUserRole | string | undefined): Promise<VendorLocationCorrection[]> {
+  assertAdmin(role);
+  const sources = Array.isArray(sourceLocations) ? [...new Set(sourceLocations.map(value => String(value)).filter(Boolean))] : [];
+  const target = typeof targetLocation === 'string' ? targetLocation : '';
+  if (!sources.length) throw new ValidationError('Select at least one existing location to correct.');
+  if (!target) throw new ValidationError('Select a published correction target.');
+  return transaction(async connection => { await assertVendorLocationForm(formId, connection); await validateLocationCorrectionTarget(connection, target); return findLocationCorrectionVendors(connection, sources, target); });
+}
+
+export async function correctVendorLocations(formId: string, sourceLocations: unknown, targetLocation: unknown, actor: string, role: AppUserRole | string | undefined): Promise<VendorLocationCorrection[]> {
+  assertAdmin(role);
+  const sources = Array.isArray(sourceLocations) ? [...new Set(sourceLocations.map(value => String(value)).filter(Boolean))] : [];
+  const target = typeof targetLocation === 'string' ? targetLocation : '';
+  if (!sources.length) throw new ValidationError('Select at least one existing location to correct.');
+  if (!target) throw new ValidationError('Select a published correction target.');
+  return transaction(async connection => {
+    await assertVendorLocationForm(formId, connection);
+    await validateLocationCorrectionTarget(connection, target);
+    const vendors = await findLocationCorrectionVendors(connection, sources, target, true);
+    if (!vendors.length) throw new ValidationError('No affected vendors were found.');
+    const placeholders = vendors.map(() => '?').join(',');
+    const timestamp = now();
+    await connection.execute(`UPDATE vendors SET location = ? WHERE vendor_id IN (${placeholders})`, [target, ...vendors.map(vendor => vendor.vendor_id)]);
+    const auditId = id('VLC');
+    await connection.execute(`INSERT INTO transaction_journal (transaction_id, timestamp, endpoint, stage, status, payload, completed, actor, duration_ms) VALUES (?, ?, ?, ?, 'success', ?, TRUE, ?, 0)`, [auditId, timestamp, '/api/form-definitions/vendor-location/correct-locations', 'bulk_location_correction', JSON.stringify({ source_locations: sources, target_location: target, vendors }), actor]);
+    return vendors;
+  });
 }
 
 export async function importExistingVendorLocations(formId: string, locations: unknown, actor: string, role: AppUserRole | string | undefined): Promise<FormDefinition> {
