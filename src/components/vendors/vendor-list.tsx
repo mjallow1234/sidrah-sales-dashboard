@@ -9,6 +9,7 @@ import type { SecondaryIdCorrection } from '@/lib/api/vendors';
 import type { Vendor } from '@/lib/types';
 import { vendorHref } from '@/lib/navigation/vendorNavigation';
 import { BulkVendorAssignment } from './bulk-vendor-assignment';
+import { BulkVendorAccountability } from './bulk-vendor-accountability';
 import { useAcquiredByAgentsQuery, useVendorTypesQuery } from '@/lib/hooks/vendorManagementQueries';
 import { VendorFilterCards } from './vendor-filter-cards';
 import { cleanPhoneDisplay } from '@/lib/phoneNormalization';
@@ -122,7 +123,7 @@ export function VendorList() {
         <section aria-label="Vendor management actions" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-slate-600">Administrator tools</p>
-            <div className="flex flex-wrap gap-2"><BulkVendorAssignment /><button type="button" onClick={inspectSecondaryIds} disabled={previewMutation.isPending} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-900 disabled:opacity-50">
+            <div className="flex flex-wrap gap-2"><BulkVendorAssignment /><BulkVendorAccountability /><button type="button" onClick={inspectSecondaryIds} disabled={previewMutation.isPending} className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-900 disabled:opacity-50">
               {previewMutation.isPending ? 'Checking secondary IDs…' : 'Correct Secondary IDs'}
             </button></div>
           </div>

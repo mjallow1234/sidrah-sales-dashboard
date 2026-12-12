@@ -43,6 +43,30 @@ export async function bulkAssignVendors(payload: BulkVendorAssignmentPayload): P
   return json?.data ?? [];
 }
 
+export interface BulkAccountabilityVendor {
+  vendor_id: string;
+  vendor_name: string;
+  previous_accountable_agent_id: string | null;
+  previous_accountable_agent_name: string | null;
+  new_accountable_agent_id: string | null;
+  new_accountable_agent_name: string | null;
+}
+
+export interface BulkAccountabilityPayload {
+  vendor_ids?: string[];
+  select_all_matching?: boolean;
+  filters?: BulkVendorAssignmentFilters;
+  agent_user_id: string | null;
+  preview?: boolean;
+}
+
+export async function bulkAssignAccountability(payload: BulkAccountabilityPayload): Promise<BulkAccountabilityVendor[]> {
+  const response = await fetch('/api/vendors/bulk-accountability', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+  const json = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(json?.message || 'Unable to update vendor accountability.');
+  return json?.data ?? [];
+}
+
 export async function previewSecondaryIdCorrections(): Promise<SecondaryIdCorrection[]> {
   const response = await fetch('/api/vendors/secondary-id-corrections');
   if (!response.ok) throw new Error('Unable to audit secondary IDs.');

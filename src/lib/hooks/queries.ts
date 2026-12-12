@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { createProduct, getProducts, getProduct, updateProduct } from '@/lib/api/products';
 import { createSalesRep, getSalesReps, getSalesRep, updateSalesRep } from '@/lib/api/salesreps';
 import { getStats } from '@/lib/api/stats';
-import { bulkAssignVendors, correctSecondaryIds, createVendor, deleteVendor, fetchVendorById, fetchVendors, fetchPaginatedVendors, fetchVendorStatistics, previewSecondaryIdCorrections, updateVendor, type BulkVendorAssignmentPayload } from '@/lib/api/vendors';
+import { bulkAssignAccountability, bulkAssignVendors, correctSecondaryIds, createVendor, deleteVendor, fetchVendorById, fetchVendors, fetchPaginatedVendors, fetchVendorStatistics, previewSecondaryIdCorrections, updateVendor, type BulkAccountabilityPayload, type BulkVendorAssignmentPayload } from '@/lib/api/vendors';
 import { createVisit, createSupply, getTransactions, getTransactionsByVendor, type TransactionQueryFilters } from '@/lib/api/transactions';
 import { addDeliveryComment, addDeliveryItems, claimDelivery, createDelivery, decideAccountabilityTransfer, getAccountabilityAgents, getAccountabilityTransfers, getDelivery, getDeliveryAccountability, getDeliveries, getDeliveryActivity, getDeliveryPreparationSummary, getForemanDeliveryPreparationSummary, getDeliveryUsers, initiateAccountabilityTransfer, markDeliveryDelivered, recordAccountabilityCollection, recordAccountabilityReturn, reassignDelivery, cancelDelivery, updateDeliveryDate, updateDeliveryDetails, type DeliveryUserOption } from '@/lib/api/deliveries';
 import { reverseVisit, transferStock, retrieveStock, resolveVendorInventoryValuation } from '@/lib/api/adminStock';
@@ -56,6 +56,11 @@ export function usePaginatedVendorsQuery(
 export function useBulkAssignVendorsMutation() {
   const client = useQueryClient();
   return useMutation({ mutationFn: (payload: BulkVendorAssignmentPayload) => bulkAssignVendors(payload), onSuccess: () => { client.invalidateQueries({ queryKey: ['vendorsPage'] }); client.invalidateQueries({ queryKey: ['vendors'] }); } });
+}
+
+export function useBulkAssignAccountabilityMutation() {
+  const client = useQueryClient();
+  return useMutation({ mutationFn: (payload: BulkAccountabilityPayload) => bulkAssignAccountability(payload), onSuccess: () => { client.invalidateQueries({ queryKey: ['vendorsPage'] }); client.invalidateQueries({ queryKey: ['vendors'] }); client.invalidateQueries({ queryKey: ['vendor'] }); } });
 }
 
 export function useVendorQuery(vendorId: string) {

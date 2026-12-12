@@ -528,6 +528,23 @@ export interface BulkVendorAssignmentVendor {
   new_sales_rep_name: string | null;
 }
 
+export interface BulkAccountabilityInput {
+  vendor_ids?: string[];
+  select_all_matching?: boolean;
+  filters?: BulkVendorAssignmentFilters;
+  agent_user_id: string | null;
+  actor_user_id: string;
+}
+
+export interface BulkAccountabilityVendor {
+  vendor_id: string;
+  vendor_name: string;
+  previous_accountable_agent_id: string | null;
+  previous_accountable_agent_name: string | null;
+  new_accountable_agent_id: string | null;
+  new_accountable_agent_name: string | null;
+}
+
 function bulkAssignmentWhere(filters: BulkVendorAssignmentFilters = {}, ids?: string[]) {
   const clauses: string[] = [];
   const params: unknown[] = [];
@@ -604,5 +621,90 @@ export async function bulkAssignVendors(input: BulkVendorAssignmentInput): Promi
       [auditId, now, '/api/vendors/bulk-assign', 'bulk_assignment', JSON.stringify({ vendors, filters: input.filters ?? {}, select_all_matching: Boolean(input.select_all_matching) }), input.actor_user_id],
     );
     return vendors;
+  });
+}
+
+async function findBulkAccountabilityVendors(connection: any, input: BulkAccountabilityInput, lock = false): Promise<BulkAccountabilityVendor[]> {
+  const ids = input.select_all_matching ? undefined : (input.vendor_ids ?? []);
+  const built = bulkAssignmentWhere(input.filters, ids);
+  const [rows] = await connection.execute(
+    `SELECT v.vendor_id, v.vendor_name,
+            current_a.agent_user_id AS previous_accountable_agent_id,
+            current_u.name AS previous_accountable_agent_name,
+            target_u.name AS new_accountable_agent_name
+       FROM vendors v
+       LEFT JOIN agent_vendor_accountability_assignments current_a
+         ON current_a.vendor_id = v.vendor_id AND current_a.status = 'active'
+       LEFT JOIN app_users current_u ON current_u.user_id = current_a.agent_user_id
+       LEFT JOIN app_users target_u ON target_u.user_id = ?
+       ${built.where}
+       ORDER BY v.vendor_id ASC${lock ? ' FOR UPDATE' : ''}`,
+    [input.agent_user_id, ...built.params],
+  );
+  return (rows as any[]).map((row) => ({
+    vendor_id: String(row.vendor_id),
+    vendor_name: String(row.vendor_name),
+    previous_accountable_agent_id: row.previous_accountable_agent_id == null ? null : String(row.previous_accountable_agent_id),
+    previous_accountable_agent_name: row.previous_accountable_agent_name == null ? null : String(row.previous_accountable_agent_name),
+    new_accountable_agent_id: input.agent_user_id,
+    new_accountable_agent_name: row.new_accountable_agent_name == null ? null : String(row.new_accountable_agent_name),
+  }));
+}
+
+async function validateAccountabilityTarget(connection: any, agentUserId: string | null) {
+  if (!agentUserId) return;
+  const [rows] = await connection.execute("SELECT user_id FROM app_users WHERE user_id = ? AND role = 'agent' AND status = 'active' FOR UPDATE", [agentUserId]);
+  if (!(rows as any[]).length) throw new ValidationError('Select an active accountable agent.');
+}
+
+export async function previewBulkAccountability(input: Omit<BulkAccountabilityInput, 'actor_user_id'>) {
+  if (!input.select_all_matching && !(input.vendor_ids?.length)) throw new ValidationError('Select at least one vendor.');
+  return transaction(async (connection) => {
+    await validateAccountabilityTarget(connection, input.agent_user_id);
+    return findBulkAccountabilityVendors(connection, { ...input, actor_user_id: '' });
+  });
+}
+
+export async function bulkAssignAccountability(input: BulkAccountabilityInput): Promise<BulkAccountabilityVendor[]> {
+  if (!input.actor_user_id) throw new ValidationError('An authenticated administrator is required.');
+  if (!input.select_all_matching && !(input.vendor_ids?.length)) throw new ValidationError('Select at least one vendor.');
+  return transaction(async (connection) => {
+    await validateAccountabilityTarget(connection, input.agent_user_id);
+    const vendors = await findBulkAccountabilityVendors(connection, input, true);
+    if (!vendors.length) throw new ValidationError('No matching vendors were found.');
+    const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const changed: BulkAccountabilityVendor[] = [];
+    for (const vendor of vendors) {
+      if (vendor.previous_accountable_agent_id === input.agent_user_id) continue;
+      const [activeRows] = await connection.execute<any[]>(
+        'SELECT assignment_id FROM agent_vendor_accountability_assignments WHERE vendor_id = ? AND status = \'active\' FOR UPDATE',
+        [vendor.vendor_id],
+      );
+      if (activeRows.length) {
+        await connection.execute(
+          "UPDATE agent_vendor_accountability_assignments SET status = 'ended', ended_at = ? WHERE vendor_id = ? AND status = 'active'",
+          [now, vendor.vendor_id],
+        );
+      }
+      if (input.agent_user_id) {
+        const [balanceRows] = await connection.execute<any[]>('SELECT balance_owed FROM vendor_balances WHERE vendor_id = ? LIMIT 1 FOR UPDATE', [vendor.vendor_id]);
+        const assignmentId = `AVB_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+        const operationId = `BVA_${randomUUID().replace(/-/g, '')}`;
+        await connection.execute(
+          `INSERT INTO agent_vendor_accountability_assignments
+             (assignment_id, vendor_id, agent_user_id, starting_balance, currency, assigned_at, assigned_by, operation_id, status)
+           VALUES (?, ?, ?, ?, 'GMD', ?, ?, ?, 'active')`,
+          [assignmentId, vendor.vendor_id, input.agent_user_id, Number(balanceRows?.[0]?.balance_owed ?? 0), now, input.actor_user_id, operationId],
+        );
+      }
+      changed.push(vendor);
+    }
+    const auditId = `BVA_${randomUUID().replace(/-/g, '').slice(0, 27)}`;
+    await connection.execute(
+      `INSERT INTO transaction_journal (transaction_id, timestamp, endpoint, stage, status, payload, completed, actor, duration_ms)
+       VALUES (?, ?, ?, ?, 'success', ?, TRUE, ?, 0)`,
+      [auditId, now, '/api/vendors/bulk-accountability', 'bulk_accountability_assignment', JSON.stringify({ vendors: changed, filters: input.filters ?? {}, select_all_matching: Boolean(input.select_all_matching), agent_user_id: input.agent_user_id }), input.actor_user_id],
+    );
+    return changed;
   });
 }
