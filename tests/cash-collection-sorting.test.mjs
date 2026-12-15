@@ -48,7 +48,11 @@ test('vendor transaction history selects explicit and fallback collection dates'
 test('vendor details transaction path uses the shared effective date and omits blank dates', () => {
   const route = read('src/app/api/transactions/route.ts');
   const client = read('src/lib/api/transactions.ts');
+  const hooks = read('src/lib/hooks/queries.ts');
   assert.match(route, /selectedCollectionDateExpression = SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL/);
   assert.match(route, /normalizeOptionalDate\(row\.effective_cash_collection_date\)/);
   assert.match(client, /Number\(log\.cash_collected\) > 0 \? log\.cash_collection_date \|\| String\(log\.timestamp \|\| ''\)\.slice\(0, 10\)/);
+  assert.match(hooks, /cash_collection_date: log\.cash_collection_date/);
+  assert.match(hooks, /effective_cash_collection_date: log\.effective_cash_collection_date/);
+  assert.match(hooks, /cash_collection_date_is_fallback: Boolean\(log\.cash_collection_date_is_fallback\)/);
 });
