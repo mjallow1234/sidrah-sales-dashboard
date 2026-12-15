@@ -1,6 +1,7 @@
 import type { RepositoryDbClient } from './types';
 import { BaseRepository } from './BaseRepository';
 import { buildTransactionHistoryPagination, buildTransactionHistoryWhere, type TransactionHistoryFilters } from '@/lib/transactionHistory/query.mjs';
+import { SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL } from '@/lib/dashboard/salesActivityCollectionDate.mjs';
 
 export interface TransactionHistoryRow {
   visit_id: string;
@@ -23,6 +24,9 @@ export interface TransactionHistoryRow {
   reversed_at: string | Date | null;
   reversed_by_name: string | null;
   reversal_reason: string | null;
+  cash_collection_date: string | Date | null;
+  effective_cash_collection_date: string | Date | null;
+  cash_collection_date_is_fallback: boolean;
 }
 
 export interface TransactionHistoryResult {
@@ -50,6 +54,8 @@ export class TransactionHistoryRepository extends BaseRepository {
         vl.stock_added, CAST(vl.cash_collected AS CHAR) AS cash_collected,
         vl.payment_method, vl.payment_reference, vl.client_transaction_id,
         vl.created_by, COALESCE(actor_user.name, actor_user.username) AS actor_name,
+        vl.cash_collection_date, ${SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL} AS effective_cash_collection_date,
+        CASE WHEN COALESCE(vl.cash_collected, 0) > 0 AND (vl.cash_collection_date IS NULL OR CAST(vl.cash_collection_date AS CHAR) IN ('', '0000-00-00')) THEN 1 ELSE 0 END AS cash_collection_date_is_fallback,
         COALESCE(vl.is_reversed, 0) AS is_reversed, vl.reversed_at,
         COALESCE(reversal_user.name, reversal_user.username) AS reversed_by_name,
         vl.reversal_reason

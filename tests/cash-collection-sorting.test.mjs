@@ -39,3 +39,10 @@ test('cash cards keep zero-cash collection dates hidden and preserve the fallbac
   assert.match(table, /transaction\.cash_collected > 0 \? <div>.*Collection Date/s);
   assert.match(table, /transaction\.effective_cash_collection_date \?\? transaction\.cash_collection_date/);
 });
+
+test('vendor transaction history selects explicit and fallback collection dates', () => {
+  const repository = read('src/repositories/TransactionHistoryRepository.ts');
+  assert.match(repository, /vl\.cash_collection_date/);
+  assert.match(repository, /effective_cash_collection_date/);
+  assert.match(repository, /cash_collection_date_is_fallback/);
+});

@@ -10,6 +10,7 @@ export interface TransactionHistoryItem {
   stock_added: number; cash_collected: string; payment_method: string; payment_reference: string | null;
   client_transaction_id: string | null; created_by: string | null; actor_name: string | null;
   is_reversed: number | boolean; reversed_at: string | Date | null; reversed_by_name: string | null; reversal_reason: string | null;
+  cash_collection_date: string | Date | null; effective_cash_collection_date: string | Date | null; cash_collection_date_is_fallback: boolean;
 }
 
 export interface TransactionHistoryResponse {
