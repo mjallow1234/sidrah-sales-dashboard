@@ -29,7 +29,8 @@ function mapVisitLogToTransaction(log: any): Transaction {
     cash_collected_exact: log.cash_collected_exact == null ? '0.00' : String(log.cash_collected_exact),
     expected_cash_exact: log.expected_cash_exact == null ? '0.00' : String(log.expected_cash_exact),
     cash_collection_date: log.cash_collection_date,
-    effective_cash_collection_date: log.effective_cash_collection_date,
+    effective_cash_collection_date: log.effective_cash_collection_date
+      || (Number(log.cash_collected) > 0 ? log.cash_collection_date || String(log.timestamp || '').slice(0, 10) || undefined : undefined),
     effective_sales_activity_date: log.effective_sales_activity_date,
     cash_collection_date_is_fallback: Boolean(log.cash_collection_date_is_fallback),
     closing_stock: Number(log.closing_stock) || 0,

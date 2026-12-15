@@ -6,10 +6,8 @@ const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), '
 
 test('cash audit includes historical records using the recording-date fallback', () => {
   const route = read('src/app/api/transactions/route.ts');
-  assert.match(route, /COALESCE\(vl\.cash_collection_date, DATE\(vl\.timestamp\)\).*:startDate/);
-  assert.match(route, /COALESCE\(vl\.cash_collection_date, DATE\(vl\.timestamp\)\).*:endDate/);
-  assert.match(route, /COALESCE\(vl\.cash_collection_date, DATE\(vl\.timestamp\)\) AS effective_cash_collection_date/);
-  assert.match(route, /COALESCE\(vl\.cash_collection_date, DATE\(vl\.timestamp\)\) DESC, vl\.timestamp DESC/);
+  assert.match(route, /SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL/);
+  assert.match(route, /activityDateExpression.*SALES_ACTIVITY_EFFECTIVE_COLLECTION_DATE_SQL/s);
   assert.match(route, /cash_collection_date_is_fallback/);
 });
 
@@ -35,7 +33,7 @@ test('cash drill-down displays effective dates and recording timestamps separate
 test('cash cards keep zero-cash collection dates hidden and preserve the fallback contract', () => {
   const table = read('src/components/vendors/transaction-table.tsx');
   const route = read('src/app/api/transactions/route.ts');
-  assert.match(route, /effective_cash_collection_date: formatDateValue\(row\.effective_cash_collection_date\)/);
+  assert.match(route, /effective_cash_collection_date: normalizeOptionalDate\(row\.effective_cash_collection_date\)/);
   assert.match(table, /transaction\.cash_collected > 0 \? <div>.*Collection Date/s);
   assert.match(table, /transaction\.effective_cash_collection_date \?\? transaction\.cash_collection_date/);
 });
@@ -45,4 +43,12 @@ test('vendor transaction history selects explicit and fallback collection dates'
   assert.match(repository, /vl\.cash_collection_date/);
   assert.match(repository, /effective_cash_collection_date/);
   assert.match(repository, /cash_collection_date_is_fallback/);
+});
+
+test('vendor details transaction path uses the shared effective date and omits blank dates', () => {
+  const route = read('src/app/api/transactions/route.ts');
+  const client = read('src/lib/api/transactions.ts');
+  assert.match(route, /selectedCollectionDateExpression = SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL/);
+  assert.match(route, /normalizeOptionalDate\(row\.effective_cash_collection_date\)/);
+  assert.match(client, /Number\(log\.cash_collected\) > 0 \? log\.cash_collection_date \|\| String\(log\.timestamp \|\| ''\)\.slice\(0, 10\)/);
 });

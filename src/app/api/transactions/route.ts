@@ -18,6 +18,11 @@ function formatDateValue(value: unknown): string {
   return value === null || value === undefined ? '' : String(value);
 }
 
+function normalizeOptionalDate(value: unknown): string | undefined {
+  const formatted = formatDateValue(value);
+  return formatted && !['0000-00-00', '0000-00-00T00:00:00.000Z'].includes(formatted) ? formatted : undefined;
+}
+
 function formatDateTimeValue(value: unknown): string {
   if (value instanceof Date) {
     return value.toISOString();
@@ -70,7 +75,7 @@ function mapVisitLogRow(row: any): Record<string, unknown> {
     cash_collected: Number(row.cash_collected) || 0,
     cash_collected_exact: row.cash_collected == null ? '0.00' : String(row.cash_collected),
     cash_collection_date: row.cash_collection_date === null ? undefined : formatDateValue(row.cash_collection_date),
-    effective_cash_collection_date: formatDateValue(row.effective_cash_collection_date),
+    effective_cash_collection_date: normalizeOptionalDate(row.effective_cash_collection_date),
     effective_sales_activity_date: formatDateValue(row.effective_sales_activity_date),
     cash_collection_date_is_fallback: hasPositiveDecimal(row.cash_collected)
       && (row.cash_collection_date == null || ['', '0000-00-00'].includes(String(row.cash_collection_date).trim())),
@@ -210,9 +215,7 @@ export async function GET(request: NextRequest) {
     const orderBy = cashCollectionDateBasis
       ? `${activityDateExpression} DESC, vl.timestamp DESC`
       : 'vl.date DESC, vl.timestamp DESC';
-    const selectedCollectionDateExpression = activityDetail
-      ? SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL
-      : 'COALESCE(vl.cash_collection_date, DATE(vl.timestamp))';
+    const selectedCollectionDateExpression = SALES_ACTIVITY_EFFECTIVE_CASH_COLLECTION_DATE_SQL;
     const selectedActivityDate = activityDetail ? `${activityDateExpression} AS effective_sales_activity_date,` : '';
     const selectedActivityAttribution = activityDetail
       ? `${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} AS effective_sales_rep_id, ${SALES_ACTIVITY_EFFECTIVE_REP_NAME_SQL} AS effective_sales_rep_name, ${SALES_ACTIVITY_REPRESENTATIVE_SCOPE_SQL} AS representative_scope, au.role AS creator_role, au.sales_rep_id AS creator_sales_rep_id, modified_by_user.role AS updated_by_role, modified_by_user.sales_rep_id AS updated_by_sales_rep_id,`
