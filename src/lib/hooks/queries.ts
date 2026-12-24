@@ -17,6 +17,8 @@ import { getFactoryContainerInventory, getFactoryContainerMovements, createFacto
 import { getReturnableAccounts, getReturnableHistory, getReturnableManagementOverview, getReturnableProducts, getReturnableSchemes, getReturnableSchemeVersions, type ReturnableAccount } from '@/lib/api/returnables';
 import { DEFAULT_DASHBOARD_STATS, type AdminActivityRecord, type DashboardStats, type DeliveryActivity, type DeliveryItem, type DeliveryPreparationSummary, type DeliveryRecord, type FactoryContainerInventory, type FactoryContainerMovement, type FactoryInventory, type FactoryStockMovement, type Inventory, type Product, type ReverseVisitResult, type SalesRep, type Transaction, type Vendor, type VendorBalance, type VendorInventory, type VendorIntelligence, type VisitResult } from '@/lib/types';
 import type { SessionVerificationResult } from '@/lib/session';
+import { getVendorActivity, getVendorActivityPreferences, saveVendorActivityPreferences } from '@/lib/api/vendorActivity';
+import type { VendorActivityFilters, VendorActivityPreferences } from '@/lib/vendorActivityTypes';
 
 export interface PaginatedResult<T> {
   status: string;
@@ -26,6 +28,19 @@ export interface PaginatedResult<T> {
     page: number;
     pageSize: number;
   };
+}
+
+export function useVendorActivityQuery(filters: Partial<VendorActivityFilters> & { page?: number; pageSize?: number }, enabled = true) {
+  return useQuery({ queryKey: ['vendorActivity', filters], queryFn: () => getVendorActivity(filters), enabled, staleTime: 30_000 });
+}
+
+export function useVendorActivityPreferencesQuery(enabled = true) {
+  return useQuery({ queryKey: ['vendorActivityPreferences'], queryFn: getVendorActivityPreferences, enabled, staleTime: 60_000 });
+}
+
+export function useSaveVendorActivityPreferencesMutation() {
+  const client = useQueryClient();
+  return useMutation<VendorActivityPreferences, Error, Partial<VendorActivityPreferences>>({ mutationFn: saveVendorActivityPreferences, onSuccess: (data) => { client.setQueryData(['vendorActivityPreferences'], data); } });
 }
 
 export function useVendorsQuery(filters?: { salesRepId?: string; sales_rep_id?: string; status?: string }) {

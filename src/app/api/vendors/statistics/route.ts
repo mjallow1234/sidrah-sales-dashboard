@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { query } from '@/lib/db';
 import { forbiddenResponse, getVerifiedSession, unauthorizedResponse } from '@/lib/session';
+import { getVendorActivityReport, normalizeVendorActivityFilters } from '@/services/vendorActivityService';
 
 const STATISTICS_SQL = `SELECT
   COUNT(*) AS total_vendors,
@@ -27,6 +28,11 @@ export async function GET(request: NextRequest) {
     const [rows] = await query<any[]>(STATISTICS_SQL);
     const row = rows[0] ?? {};
     const metrics = Object.fromEntries(Object.entries(row).map(([key, value]) => [key, Number(value) || 0]));
+    const activity = await getVendorActivityReport(normalizeVendorActivityFilters({ mode: 'overall', thresholdDays: 14, balanceState: 'all', productScope: 'vendor' }), session, 1, 1);
+    metrics.active_vendors = activity.summary.active;
+    metrics.dormant_vendors = activity.summary.dormant;
+    metrics.never_active_vendors = activity.summary.never_active;
+    metrics.inactive_vendors = activity.summary.inactive;
     return Response.json({ status: 'success', data: metrics });
   } catch (error) {
     return Response.json({ status: 'error', message: error instanceof Error ? error.message : String(error) }, { status: 500 });

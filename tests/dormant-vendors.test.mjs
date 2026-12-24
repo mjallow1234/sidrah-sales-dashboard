@@ -4,7 +4,7 @@ import fs from 'node:fs';
 
 const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 
-test('dormant vendors use the existing fourteen-day qualifying-payment rule and server-side filters', () => {
+test('dormant vendors retain the legacy API contract while the shared activity report is available', () => {
   const api = read('src/app/api/vendors/route.ts');
   assert.match(api, /status === 'dormant'/);
   assert.match(api, /COALESCE\(is_reversed, 0\) = 0/);
@@ -19,17 +19,17 @@ test('dormant card and modal are available to agents without bypassing vendor AP
   const api = read('src/app/api/vendors/route.ts');
   assert.match(dashboard, /label: 'Dormant vendors'/);
   assert.match(dashboard, /isAgent && isDormantOpen/);
-  assert.match(modal, /Location/);
-  assert.match(modal, /Vendor type/);
-  assert.match(modal, /last_visit_date/);
+  assert.match(modal, /useVendorActivityQuery/);
+  assert.match(modal, /VendorActivityFiltersPanel/);
+  assert.match(read('src/components/dashboard/vendor-activity-filters.tsx'), /Location/);
   assert.match(api, /isAgentRole\(session\.role\)/);
-  assert.match(api, /session_sales_rep_id/);
-  assert.match(api, /status === 'active' \|\| status === 'inactive'/);
+  assert.match(read('src/services/vendorActivityService.ts'), /VendorActivityRepository/);
+  assert.match(read('src/repositories/VendorActivityRepository.ts'), /scopeSalesRepId/);
 });
 
 test('admin dormant status opens the shared filtered dormant modal', () => {
   const ui = read('src/components/dashboard/admin-control-center.tsx');
   assert.match(ui, /status\.statusId === 'dormant'/);
   assert.match(ui, /DormantVendorsModal/);
-  assert.match(ui, /\['active', 'inactive', 'dormant'\]\.includes\(status\.statusId\)/);
+  assert.match(ui, /never_active/);
 });

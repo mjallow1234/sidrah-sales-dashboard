@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowRight, Boxes, Factory, Package, Users } from 'lucide-react';
-import { useAllVendorInventoryQuery, useDeliveriesQuery, useFactoryInventoryQuery, useFactoryMovementsQuery, usePaginatedVendorsQuery, useProductsQuery, useSalesRepsQuery, useTransactionsQuery } from '@/lib/hooks/queries';
+import { useAllVendorInventoryQuery, useDeliveriesQuery, useFactoryInventoryQuery, useFactoryMovementsQuery, usePaginatedVendorsQuery, useProductsQuery, useSalesRepsQuery, useTransactionsQuery, useVendorActivityQuery } from '@/lib/hooks/queries';
 import { useVendorBalancesQuery } from '@/lib/hooks/queries';
 import { DormantVendorsModal } from '@/components/dashboard/dormant-vendors-modal';
 import { vendorHref } from '@/lib/navigation/vendorNavigation';
@@ -111,13 +111,13 @@ function ProductBalancePopup({ product, onClose, returnTo }: { product: SimplePr
 
 type DetailKind = 'transactions' | 'vendors' | 'deliveries' | 'inventory' | 'movements' | 'summary' | 'gallons' | 'dormant' | 'vendor-status';
 type DetailRow = { label: string; value: string; detail?: string; href?: string };
-type DetailSpec = { title: string; kind: DetailKind; value: string; valueLabel?: string; filters?: AdminDashboardFilters; transactionMetric?: 'cash' | 'quantity' | 'value'; activityRepresentativeFilter?: { scope: 'id' | 'agent_creator' | 'unassigned'; salesRepId?: string; creatorUserId?: string }; deliveryFilters?: { status?: string; productId?: string; unassigned?: boolean }; productId?: string; movementType?: 'production' | 'leaving_factory'; vendorBalanceFilter?: 'owing' | 'credit'; rows?: DetailRow[]; gallonRows?: AdminDashboardGallonsVendorRow[]; vendorStatus?: 'active' | 'inactive' | 'dormant' };
+type DetailSpec = { title: string; kind: DetailKind; value: string; valueLabel?: string; filters?: AdminDashboardFilters; transactionMetric?: 'cash' | 'quantity' | 'value'; activityRepresentativeFilter?: { scope: 'id' | 'agent_creator' | 'unassigned'; salesRepId?: string; creatorUserId?: string }; deliveryFilters?: { status?: string; productId?: string; unassigned?: boolean }; productId?: string; movementType?: 'production' | 'leaving_factory'; vendorBalanceFilter?: 'owing' | 'credit'; rows?: DetailRow[]; gallonRows?: AdminDashboardGallonsVendorRow[]; vendorStatus?: 'active' | 'inactive' | 'dormant' | 'never_active' };
 
 function detailFromSearchParams(params: { get(name: string): string | null; has(name: string): boolean }): DetailSpec | null {
   const kind = params.get('detail');
   if (kind === 'dormant' || kind === 'vendor-status') {
     const status = params.get('detailStatus');
-    if (status !== 'active' && status !== 'inactive' && status !== 'dormant') return null;
+    if (status !== 'active' && status !== 'inactive' && status !== 'dormant' && status !== 'never_active') return null;
     return { title: `${status[0].toUpperCase()}${status.slice(1)} Vendors`, value: '', kind, vendorStatus: status };
   }
   if (kind === 'vendors') {
@@ -461,6 +461,11 @@ export function AdminControlCenter() {
   const { data: salesReps = [] } = useSalesRepsQuery();
   const summaryQuery = useAdminDashboardSummaryQuery(filters);
   const summary = summaryQuery.data;
+  const activityReport = useVendorActivityQuery({ mode: 'overall', thresholdDays: 14, productScope: 'vendor', balanceState: 'all', includeFreeStock: false, includeIncomingTransfers: false, sortBy: 'vendor_name', sortDirection: 'asc', page: 1, pageSize: 1 });
+  const activityStatuses = useMemo(() => {
+    const counts = activityReport.data?.summary ?? { active: 0, dormant: 0, never_active: 0, inactive: 0 };
+    return (['active', 'dormant', 'never_active', 'inactive'] as const).map((statusId) => ({ statusId, statusName: statusId === 'never_active' ? 'Never Active' : statusId[0].toUpperCase() + statusId.slice(1), count: counts[statusId] ?? 0 }));
+  }, [activityReport.data]);
   const activeDatePreset = matchingDatePreset(filters);
 
   useEffect(() => {
@@ -610,7 +615,7 @@ export function AdminControlCenter() {
             <Panel>
               <div><p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Vendors</p><h2 className="mt-1 text-xl font-semibold text-slate-900">Vendor Status</h2><p className="mt-2 text-sm text-slate-600">Current vendor status counts. Status cards do not include balance amounts.</p></div>
               <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {(summary.vendorStatuses ?? []).map((status) => <button key={status.statusId} type="button" onClick={() => ['active', 'inactive', 'dormant'].includes(status.statusId) ? openDetail({ title: `${status.statusName} Vendors`, value: formatNumber(status.count), kind: status.statusId === 'dormant' ? 'dormant' : 'vendor-status', vendorStatus: status.statusId as 'active' | 'inactive' | 'dormant' }) : setDetail({ title: `${status.statusName} Vendors`, value: formatNumber(status.count), kind: 'summary', rows: status.vendors.map((vendor) => ({ label: vendor.vendorName, value: `${vendor.vendorId}${vendor.secondaryVendorId ? ` · ${vendor.secondaryVendorId}` : ''}`, detail: vendor.statusName, href: vendorHref(vendor.vendorId, returnTo) })) })} className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left transition hover:border-sidrah-300 hover:bg-white"><p className="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500">{status.statusName}</p><p className="mt-2 text-2xl font-semibold text-slate-950">{formatNumber(status.count)}</p><p className="mt-1 text-xs text-slate-500">vendors</p></button>)}
+                {activityStatuses.map((status) => <button key={status.statusId} type="button" onClick={() => openDetail({ title: `${status.statusName} Vendors`, value: formatNumber(status.count), kind: status.statusId === 'dormant' || status.statusId === 'never_active' ? 'dormant' : 'vendor-status', vendorStatus: status.statusId })} className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-left transition hover:border-sidrah-300 hover:bg-white"><p className="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500">{status.statusName}</p><p className="mt-2 text-2xl font-semibold text-slate-950">{formatNumber(status.count)}</p><p className="mt-1 text-xs text-slate-500">vendors</p></button>)}
               </div>
             </Panel>
 
