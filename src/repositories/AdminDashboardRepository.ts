@@ -388,9 +388,9 @@ export class AdminDashboardRepository extends BaseRepository {
       cashCollected: string | number;
     }>>(
       `SELECT
-         ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} AS salesRepId,
+         MAX(${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}) AS salesRepId,
          CASE
-           WHEN ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} IS NOT NULL THEN
+           WHEN MAX(${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}) IS NOT NULL THEN
              CASE
                WHEN MAX(sr.name) IS NOT NULL THEN MAX(sr.name)
                WHEN SUM(CASE WHEN vl.sales_rep_id IS NOT NULL THEN 1 ELSE 0 END) > 0 THEN 'Representative unavailable'
@@ -400,12 +400,12 @@ export class AdminDashboardRepository extends BaseRepository {
            ELSE 'Unassigned sales representative'
          END AS salesRepName,
          CASE
-           WHEN ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} IS NOT NULL THEN 'id'
+           WHEN MAX(${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}) IS NOT NULL THEN 'id'
            WHEN MAX(CASE WHEN au.role = 'agent' THEN 1 ELSE 0 END) = 1 THEN 'agent_creator'
            ELSE 'unassigned'
          END AS representativeScope,
          CASE
-           WHEN ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} IS NOT NULL THEN ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}
+           WHEN MAX(${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}) IS NOT NULL THEN MAX(${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL})
            ELSE MAX(${SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL})
          END AS representativeFilterId,
          COUNT(*) AS visits,
@@ -418,7 +418,7 @@ export class AdminDashboardRepository extends BaseRepository {
        LEFT JOIN app_users au ON au.user_id = vl.created_by
        LEFT JOIN sales_reps sr ON sr.sales_rep_id = ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}
        WHERE ${where}
-       GROUP BY ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}, ${SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL}, vl.sales_rep_id, au.role, au.sales_rep_id
+       GROUP BY ${SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL}, ${SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL}
        ORDER BY COALESCE(SUM(vl.cash_collected), 0) DESC, COALESCE(SUM(vl.stock_added), 0) DESC
        LIMIT 12`,
       params,

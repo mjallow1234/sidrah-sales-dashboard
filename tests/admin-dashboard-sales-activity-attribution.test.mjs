@@ -67,7 +67,7 @@ test('summary attribution and detail filters use the same ID, agent-creator and 
   assert.match(idFilter.where, /vl\.sales_rep_id[\s\S]*au\.role = 'agent'/);
   assert.match(creatorFilter.where, /vl\.sales_rep_id IS NULL AND au\.role = 'agent'/);
   assert.match(unassignedFilter.where, /au\.role <> 'agent'/);
-  assert.match(repository, /SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} AS salesRepId/);
+  assert.match(repository, /MAX\(\$\{SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL\}\) AS salesRepId/);
   assert.match(repository, /GROUP BY \$\{SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL\}, \$\{SALES_ACTIVITY_REPRESENTATIVE_CREATOR_FILTER_ID_SQL\}/);
   assert.match(route, /SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL} AS effective_sales_rep_id/);
   assert.match(route, /SALES_ACTIVITY_EFFECTIVE_REP_ID_SQL\}`/);
