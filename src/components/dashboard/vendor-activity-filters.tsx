@@ -25,5 +25,3 @@ export function VendorActivityFiltersPanel({ filters, onChange, onClear, locatio
     <div className="mt-4 flex flex-wrap gap-4 text-sm text-slate-700"><label className="flex items-center gap-2"><input type="checkbox" checked={filters.includeFreeStock} onChange={(e) => onChange('includeFreeStock', e.target.checked)} /> Include free stock</label><label className="flex items-center gap-2"><input type="checkbox" checked={filters.includeIncomingTransfers} onChange={(e) => onChange('includeIncomingTransfers', e.target.checked)} /> Include incoming transfers</label><button type="button" onClick={onClear} className="rounded-xl border border-slate-300 px-3 py-2 font-semibold">Clear Filters</button></div>
   </details>;
 }
-
-

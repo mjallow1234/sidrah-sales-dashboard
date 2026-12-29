@@ -75,5 +75,3 @@ export interface VendorActivityPreferences {
   includeFreeStock: boolean;
   includeIncomingTransfers: boolean;
 }
-
-

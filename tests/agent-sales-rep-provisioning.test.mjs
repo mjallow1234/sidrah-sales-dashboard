@@ -27,6 +27,14 @@ test('both app-user creation routes share the provisioning service', () => {
   assert.match(read('src/app/api/appusers/route.ts'), /createAppUser/);
 });
 
+test('Sales Rep writes serialize MySQL DATETIME values', () => {
+  const service = read('src/services/salesRepService.ts');
+  assert.match(service, /now\.toISOString\(\)\.slice\(0, 19\)\.replace\('T', ' '\)/);
+  assert.match(service, /new Date\(\)\.toISOString\(\)\.slice\(0, 19\)\.replace\('T', ' '\)/);
+  assert.doesNotMatch(service, /const nowDateTime = now\.toISOString\(\);/);
+  assert.doesNotMatch(service, /updates\.last_updated = new Date\(\)\.toISOString\(\);/);
+});
+
 test('agent role transitions provision only when the relationship is missing', () => {
   const service = read('src/services/appUserService.ts');
   assert.match(service, /!currentUser\.sales_rep_id/);

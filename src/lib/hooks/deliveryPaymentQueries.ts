@@ -3,6 +3,7 @@
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { correctDeliveryPayment, createDeliveryPaymentOption, getAccountabilityPaymentOptions, getDeliveryPaymentOptions, getDeliveryPayments, getDeliveryPaymentSummary, recordDeliveryPayment, updateDeliveryPaymentOption } from '@/lib/api/deliveryPayments';
 import type { DeliveryRecord } from '@/lib/types';
+import { sumDeliveryPaymentAmounts } from '@/lib/deliveryPaymentInput.mjs';
 
 export function useDeliveryPaymentOptionsQuery(includeInactive = false, enabled = true) {
   return useQuery({ queryKey: ['deliveryPaymentOptions', includeInactive], queryFn: () => getDeliveryPaymentOptions(includeInactive), enabled, staleTime: 60 * 1000 });
@@ -40,7 +41,7 @@ export function useDeliveryPaymentsSummaryQuery(deliveries: DeliveryRecord[], en
   })));
   return {
     payments,
-    total_amount: payments.reduce((total, payment) => total + payment.amount, 0),
+    total_amount: sumDeliveryPaymentAmounts(payments.map((payment) => payment.amount)),
     isLoading: enabled && results.some((result) => result.isLoading),
     isError: enabled && results.some((result) => result.isError),
   };
@@ -56,7 +57,7 @@ export function useDeliveryPaymentSummaryQuery(filters: { date: string; location
 
 export function useRecordDeliveryPaymentMutation() {
   const client = useQueryClient();
-  return useMutation({ mutationFn: ({ deliveryId, amount, paymentOptionId }: { deliveryId: string; amount: number; paymentOptionId: string }) => recordDeliveryPayment(deliveryId, amount, paymentOptionId), onSuccess: (_data, variables) => { client.invalidateQueries({ queryKey: ['deliveryPayments', variables.deliveryId] }); } });
+  return useMutation({ mutationFn: ({ deliveryId, amount, paymentOptionId }: { deliveryId: string; amount: number | string; paymentOptionId: string }) => recordDeliveryPayment(deliveryId, Number(amount), paymentOptionId), onSuccess: (_data, variables) => { client.invalidateQueries({ queryKey: ['deliveryPayments', variables.deliveryId] }); client.invalidateQueries({ queryKey: ['deliveryPaymentSummary'] }); } });
 }
 
 export function useCorrectDeliveryPaymentMutation() {

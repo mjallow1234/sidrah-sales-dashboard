@@ -226,8 +226,75 @@ export async function GET(request: NextRequest) {
     const activityJoins = joinClause.replace('LEFT JOIN sales_reps sr ON sr.sales_rep_id = vl.sales_rep_id', salesRepJoin);
     const sql = `SELECT vl.*, ${selectedCollectionDateExpression} AS effective_cash_collection_date, ${selectedActivityDate} ${selectedActivityAttribution} vendor_info.vendor_name AS vendor_name, vendor_info.secondary_vendor_id AS secondary_vendor_id, product_info.product_name AS product_name, sr.name AS sales_rep_name, COALESCE(au.name, au.username) AS actor_name, COALESCE(modified_by_user.name, modified_by_user.username) AS updated_by_name, COALESCE(reversal_user.name, reversal_user.username) AS reversed_by_name FROM visit_logs vl ${activityJoins} ${whereClause} ORDER BY ${orderBy}`;
     const [rows] = await dbQuery<any[]>(sql, params);
+    const visitIds = rows.map((row) => String(row.visit_id)).filter(Boolean);
+    const restockLinesByVisit = new Map<string, Array<Record<string, unknown>>>();
+    const paymentAllocationsByVisit = new Map<string, Array<{ product_id: string; amount: string }>>();
+    const paymentSourceVisits = new Set<string>();
+    if (visitIds.length > 0) {
+      const placeholders = visitIds.map(() => '?').join(',');
+      const [obligationRows] = await dbQuery<any[]>(
+        `SELECT po.source_visit_id, po.product_id, p.product_name,
+                po.supplied_quantity, po.free_quantity,
+                CAST(po.original_chargeable_value AS CHAR) AS chargeable_value,
+                CAST(po.original_unit_price AS CHAR) AS unit_price
+           FROM product_obligations po
+           LEFT JOIN products p ON p.product_id = po.product_id
+          WHERE po.source_visit_id IN (${placeholders})
+          ORDER BY po.created_at ASC, po.obligation_id ASC`,
+        visitIds,
+      );
+      for (const line of obligationRows) {
+        const visitKey = String(line.source_visit_id);
+        const lines = restockLinesByVisit.get(visitKey) ?? [];
+        lines.push({
+          product_id: String(line.product_id),
+          product_name: line.product_name == null ? undefined : String(line.product_name),
+          quantity: Number(line.supplied_quantity) || 0,
+          free_quantity: Number(line.free_quantity) || 0,
+          chargeable_value: line.chargeable_value == null ? '0.00' : String(line.chargeable_value),
+          unit_price: line.unit_price == null ? '0.00' : String(line.unit_price),
+        });
+        restockLinesByVisit.set(visitKey, lines);
+      }
+      const [paymentRows] = await dbQuery<any[]>(
+        `SELECT pps.source_visit_id, po.product_id,
+                CAST(SUM(CASE WHEN pae.entry_sign = 'positive' THEN pae.amount ELSE -pae.amount END) AS CHAR) AS amount
+           FROM product_payment_sources pps
+           JOIN product_payment_allocation_entries pae ON pae.payment_id = pps.payment_id
+           JOIN product_obligations po ON po.obligation_id = pae.obligation_id
+          WHERE pps.source_visit_id IN (${placeholders})
+            AND pae.entry_type IN ('allocation','reversal')
+            AND NOT EXISTS (
+              SELECT 1 FROM product_payment_allocation_entries reversal
+               WHERE reversal.related_entry_id = pae.allocation_entry_id
+                 AND reversal.entry_type = 'reversal'
+            )
+          GROUP BY pps.source_visit_id, po.product_id
+         HAVING SUM(CASE WHEN pae.entry_sign = 'positive' THEN pae.amount ELSE -pae.amount END) > 0`,
+        visitIds,
+      );
+      const [sourceRows] = await dbQuery<any[]>(
+        `SELECT DISTINCT source_visit_id FROM product_payment_sources WHERE source_visit_id IN (${placeholders})`,
+        visitIds,
+      );
+      for (const source of sourceRows) paymentSourceVisits.add(String(source.source_visit_id));
+      for (const allocation of paymentRows) {
+        const visitKey = String(allocation.source_visit_id);
+        const allocations = paymentAllocationsByVisit.get(visitKey) ?? [];
+        allocations.push({ product_id: String(allocation.product_id), amount: String(allocation.amount) });
+        paymentAllocationsByVisit.set(visitKey, allocations);
+      }
+    }
 
-    return Response.json({ status: 'success', data: rows.map(mapVisitLogRow) });
+    return Response.json({
+      status: 'success',
+      data: rows.map((row) => ({
+        ...mapVisitLogRow(row),
+        restock_lines: restockLinesByVisit.get(String(row.visit_id)) ?? [],
+        payment_allocations: paymentAllocationsByVisit.get(String(row.visit_id)) ?? [],
+        payment_source_recorded: paymentSourceVisits.has(String(row.visit_id)),
+      })),
+    });
   } catch (error: unknown) {
     return Response.json({ status: 'error', message: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }

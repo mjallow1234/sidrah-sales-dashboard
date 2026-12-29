@@ -144,5 +144,3 @@ export class VendorActivityRepository {
     return { items, totalCount: Number(countRows[0]?.total ?? 0), page, pageSize, filters, summary };
   }
 }
-
-

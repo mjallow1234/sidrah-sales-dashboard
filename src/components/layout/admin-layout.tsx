@@ -20,9 +20,10 @@ import {
   X,
   FilePlus2,
   Store,
+  BadgeDollarSign,
 } from 'lucide-react';
 import { MobileBottomNav } from '@/components/ui/mobile-bottom-nav';
-import { canViewLink, isAdminOrSupervisorRole } from '@/lib/authorization';
+import { canViewLink, isAdminOrSupervisorRole, isAdminRole } from '@/lib/authorization';
 import { useAuthQuery } from '@/lib/hooks/queries';
 import { useEffectivePermissionQuery } from '@/lib/hooks/userQueries';
 import { useAssignedOutletsQuery } from '@/lib/hooks/outletQueries';
@@ -116,6 +117,13 @@ const navSections = [
     title: 'Accountability',
     links: [
       { label: 'Agent cash accountability', href: '/accountability', icon: ClipboardList },
+    ],
+  },
+  {
+    title: 'Commission',
+    links: [
+      { label: 'Commission management', href: '/commission', icon: BadgeDollarSign },
+      { label: 'My commission', href: '/my-commission', icon: BadgeDollarSign },
     ],
   },
   {
@@ -253,10 +261,11 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
                     (item.href === '/products' && activePath.startsWith('/products') && activePath !== '/products/new');
 
                   const Icon = item.icon;
+                  const label = item.href === '/my-commission' && isAdminRole(userRole ?? undefined) ? 'Commissions' : item.label;
                   return (
                     <Link key={item.href} href={item.href} className={linkClasses(isActive)}>
                       <Icon className={isActive ? 'h-4 w-4' : 'h-4 w-4 text-slate-500'} />
-                      <span>{item.label}</span>
+                      <span>{label}</span>
                     </Link>
                   );
                 })}

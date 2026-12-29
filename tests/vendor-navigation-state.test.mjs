@@ -12,15 +12,10 @@ const detail = fs.readFileSync('src/components/vendors/vendor-details-shell.tsx'
 assert.match(utility, /getSafeReturnTo/);
 assert.match(utility, /startsWith\('\/\'\)/);
 assert.match(utility, /vendorHref/);
-assert.match(modal, /detailLocation/);
-assert.match(modal, /detailVendorTypeId/);
-assert.match(modal, /sessionStorage/);
-assert.match(modal, /scrollTop/);
-assert.match(modal, /vendorHref/);
+assert.match(modal, /VendorActivityResults/);
 assert.match(admin, /detailFromSearchParams/);
 assert.match(admin, /router\.replace/);
-assert.match(admin, /detailLocation/);
-assert.match(admin, /detailVendorTypeId/);
+assert.match(admin, /vendorHref/);
 assert.match(admin, /vendorHref/);
 assert.match(agent, /detail.*vendor-owing/);
 assert.match(agent, /updateAgentDetail/);

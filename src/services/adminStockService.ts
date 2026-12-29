@@ -10,6 +10,8 @@ import { TransactionJournalRepository } from '@/repositories/TransactionJournalR
 import { isAgentRole } from '@/lib/authorization';
 import { ConflictError, NotFoundError, ServiceError, ValidationError } from './errors';
 import { lockReturnableSourceGate, lockVisitReversalAccounts, recordVisitReversal } from '@/services/returnableItemsService';
+import { ProductFinancialTrackingRepository } from '@/repositories/ProductFinancialTrackingRepository';
+import { recordStockMovementObligations, reverseProductObligationsForVisit, reverseProductPaymentsForVisit } from '@/services/productFinancialTrackingService';
 
 function generateId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -128,6 +130,7 @@ export interface TransferStockPayload {
   notes?: string;
   operation_id?: string;
   admin_id?: string;
+  obligation_allocations?: Array<{ obligation_id: string; quantity: number }>;
 }
 
 export interface ResolveVendorInventoryValuationPayload {
@@ -148,6 +151,14 @@ export interface RetrieveStockPayload {
   notes?: string;
   operation_id?: string;
   admin_id?: string;
+  obligation_allocations?: Array<{ obligation_id: string; quantity: number }>;
+  manual_obligation_override?: boolean;
+  payment_disposition?: 'reallocate' | 'credit' | 'refund';
+  payment_disposition_amount?: string;
+  payment_disposition_allocations?: Array<{ product_id: string; amount: string }>;
+  refund_payment_method?: string;
+  refund_reference?: string;
+  refund_date?: string;
 }
 
 export interface ReverseVisitActor {
@@ -307,6 +318,8 @@ export async function reverseVisit(payload: ReverseVisitPayload, actor: ReverseV
       [now, actor.userId, reason, operationId, visitId]
     );
     await recordVisitReversal(connection, { visitId, actorUserId: actor.userId, reason, occurredAt: now });
+    await reverseProductPaymentsForVisit(connection, { visitId, operationId, actorUserId: actor.userId, reason });
+    await reverseProductObligationsForVisit(connection, { visitId, operationId, actorUserId: actor.userId, reason });
 
     if (suppliedQuantity > 0) {
       const adminStockRepo = new AdminStockMovementRepository(connection);
@@ -523,6 +536,12 @@ export async function transferStock(payload: TransferStockPayload) {
       notes: notes ?? null,
     });
 
+    await recordStockMovementObligations(connection, {
+      operationId, movementType: 'transfer', sourceVendorId, destinationVendorId, productId, quantity,
+      allocations: (payload.obligation_allocations ?? []).map((item) => ({ obligationId: String(item.obligation_id), quantity: Number(item.quantity) })),
+      actorUserId: adminId, reason: notes,
+    });
+
     await journalRepo.create({
       transaction_id: transactionId,
       timestamp: now,
@@ -664,6 +683,26 @@ export async function retrieveStock(payload: RetrieveStockPayload) {
       notes: notes ?? null,
     });
 
+    const obligationResult = await recordStockMovementObligations(connection, {
+      operationId, movementType: 'retrieval', sourceVendorId: vendorId, productId, quantity,
+      allocations: (payload.obligation_allocations ?? []).map((item) => ({ obligationId: String(item.obligation_id), quantity: Number(item.quantity) })),
+      actorUserId: adminId, reason: notes, manualOverride: Boolean(payload.manual_obligation_override),
+      paymentDisposition: payload.payment_disposition ?? null,
+      paymentDispositionAmount: payload.payment_disposition_amount ?? null,
+      paymentDispositionAllocations: (payload.payment_disposition_allocations ?? []).map((item: any) => ({ productId: String(item.product_id), amount: String(item.amount) })),
+      refundPaymentMethod: payload.refund_payment_method ?? null,
+      refundReference: payload.refund_reference ?? null,
+      refundDate: payload.refund_date ?? null,
+    });
+
+    if (payload.payment_disposition === 'refund' && balanceRow && Number(obligationResult.affectedRecovered) > 0) {
+      const refundedCash = Number(balanceRow.cash_collected) - Number(obligationResult.affectedRecovered);
+      updatedVendorBalance = await vendorBalanceRepo.update(vendorId, {
+        cash_collected: refundedCash,
+        balance_owed: Number(balanceRow.total_expected_cash) - retrievalTotalValue - refundedCash,
+      });
+    }
+
     await journalRepo.create({
       transaction_id: transactionId,
       timestamp: now,
@@ -677,7 +716,7 @@ export async function retrieveStock(payload: RetrieveStockPayload) {
       duration_ms: 0,
     });
 
-    return { movement, inventory: updatedInventory, vendorInventory: updatedVendorInventory, vendorBalance: updatedVendorBalance };
+    return { movement, inventory: updatedInventory, vendorInventory: updatedVendorInventory, vendorBalance: updatedVendorBalance, paymentDisposition: payload.payment_disposition ?? null, affectedRecovered: obligationResult.affectedRecovered };
   });
 }
 

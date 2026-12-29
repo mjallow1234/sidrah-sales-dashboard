@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Button } from '@/components/ui/button';
-import { useAuthQuery, useCreateSupplyMutation, useProductsQuery, useVendorsQuery } from '@/lib/hooks/queries';
+import { useAuthQuery, useCreateSupplyMutation, useProductsQuery, useSalesRepsQuery, useVendorsQuery } from '@/lib/hooks/queries';
 import type { Vendor, Product } from '@/lib/types';
 
 interface SupplyFormProps {
@@ -22,16 +22,19 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
   const [quantity, setQuantity] = useState<number>(0);
   const [date, setDate] = useState<string>(new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState<string>('');
+  const [salesRepId, setSalesRepId] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const clientTransactionIdRef = useRef<string | null>(null);
 
   const { data: vendors, isLoading: vendorsLoading, isError: vendorsError } = vendorQuery;
   const { data: products, isLoading: productsLoading, isError: productsError } = productQuery;
+  const salesRepsQuery = useSalesRepsQuery();
+  const salesReps = salesRepsQuery.data ?? [];
   const vendor = vendors?.find((item) => item.vendor_id === vendorId);
   const product = products?.find((item) => item.product_id === productId);
 
-  const { mutate, isPending: isSubmitting, isSuccess, isError: submitError } = useCreateSupplyMutation();
+  const { mutate, isPending: isSubmitting, isSuccess, error: submitError } = useCreateSupplyMutation();
 
   const vendorOptions = authQuery.data?.role === 'agent'
     ? (vendors ?? []).filter((item) => !item.sales_rep_id || item.sales_rep_id === authQuery.data?.sales_rep_id)
@@ -55,6 +58,10 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
       setProductId(productOptions[0].product_id);
     }
   }, [productId, productOptions]);
+
+  useEffect(() => {
+    setSalesRepId(vendor?.sales_rep_id ?? '');
+  }, [vendor?.sales_rep_id, vendorId]);
 
   useEffect(() => {
     if (isSuccess) {
@@ -100,6 +107,7 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
     mutate({
       vendor_id: vendorId,
       product_id: productId,
+      sales_rep_id: salesRepId || undefined,
       quantity: Number(quantity),
       date,
       notes: notes.trim() || undefined,
@@ -107,7 +115,8 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
     });
   }
 
-  const isDisabled = vendorsLoading || productsLoading || isSubmitting || !vendorId || !productId || quantity <= 0;
+  const requiresSalesRep = Boolean(vendor && !vendor.sales_rep_id);
+  const isDisabled = vendorsLoading || productsLoading || salesRepsQuery.isLoading || isSubmitting || !vendorId || !productId || quantity <= 0 || (requiresSalesRep && !salesRepId);
 
   return (
     <div className="mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white p-6 shadow-soft">
@@ -152,6 +161,24 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
           </label>
         </div>
 
+        {requiresSalesRep ? (
+          <label className="block text-sm text-slate-700">
+            Sales representative
+            <select
+              value={salesRepId}
+              onChange={(event) => setSalesRepId(event.target.value)}
+              className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none"
+              required
+            >
+              <option value="">Select sales representative</option>
+              {salesReps.map((salesRep) => (
+                <option key={salesRep.sales_rep_id} value={salesRep.sales_rep_id}>{salesRep.name} ({salesRep.sales_rep_id})</option>
+              ))}
+            </select>
+            <span className="mt-1 block text-xs text-slate-500">This vendor is unassigned; select the representative responsible for this supply.</span>
+          </label>
+        ) : null}
+
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-sm text-slate-700">
             Quantity supplied
@@ -186,7 +213,7 @@ export function SupplyForm({ defaultVendorId }: SupplyFormProps) {
         </label>
 
         {errorMessage ? <p className="text-sm text-rose-600">{errorMessage}</p> : null}
-        {submitError ? <p className="text-sm text-rose-600">Unable to supply stock. Please try again.</p> : null}
+        {submitError ? <p className="text-sm text-rose-600">{submitError.message || 'Unable to supply stock. Please try again.'}</p> : null}
         {successMessage ? <p className="text-sm text-slate-700">{successMessage}</p> : null}
 
         <Button type="submit" className="w-full" disabled={isDisabled}>

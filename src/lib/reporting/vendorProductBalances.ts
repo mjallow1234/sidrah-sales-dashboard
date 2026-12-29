@@ -11,6 +11,36 @@ export interface VendorProductAccount {
   balance_owed: number | null;
 }
 
+export function mergeCompleteTrackedProductAccounts(
+  legacyAccounts: VendorProductAccount[],
+  trackedRows: Array<Record<string, any>>,
+  trackingReconciles: boolean,
+): VendorProductAccount[] {
+  if (!trackingReconciles || trackedRows.length === 0) return legacyAccounts;
+  const trackedByProduct = new Map(trackedRows.map((row) => [String(row.product_id), row]));
+  if (legacyAccounts.some((account) => !trackedByProduct.has(account.product_id))) return legacyAccounts;
+
+  const trackedAccounts = trackedRows.map((row) => ({
+    vendor_id: legacyAccounts[0]?.vendor_id ?? '',
+    vendor_name: legacyAccounts[0]?.vendor_name ?? '',
+    product_id: String(row.product_id),
+    product_name: row.product_name ?? null,
+    supplied_quantity: Number(row.net_chargeable_quantity ?? 0) + Number(row.net_free_quantity ?? 0),
+    expected_cash: Number(row.net_chargeable_value ?? row.supplied_value ?? 0),
+    cash_received: Number(row.allocated_payments ?? 0),
+    balance_owed: row.outstanding_value == null ? null : Number(row.outstanding_value),
+  }));
+  const trackedIds = new Set(trackedAccounts.map((account) => account.product_id));
+  return [...trackedAccounts, ...legacyAccounts.filter((account) => !trackedIds.has(account.product_id))];
+}
+
+export function transactionSuppliedQuantity(transaction: Transaction): number {
+  if (transaction.restock_lines && transaction.restock_lines.length > 0) {
+    return transaction.restock_lines.reduce((sum, line) => sum + Number(line.quantity || 0), 0);
+  }
+  return Number(transaction.stock_added ?? 0);
+}
+
 export function calculateVendorProductAccounts(
   transactions: Transaction[],
   inventories: VendorInventory[],
@@ -40,13 +70,27 @@ export function calculateVendorProductAccounts(
 
   for (const transaction of transactions) {
     if (!transaction.product_id || transaction.is_reversed) continue;
-    const account = ensure(transaction.vendor_id, transaction.product_id, transaction.vendor_name, transaction.product_name);
-    const quantity = Number(transaction.stock_added ?? 0);
-    const unitPrice = Number(transaction.unit_price ?? 0) || Number(prices.get(transaction.product_id) ?? 0);
-    account.supplied_quantity += quantity;
-    account.expected_cash += quantity > 0 && unitPrice > 0 ? quantity * unitPrice : 0;
-    account.cash_received += Number(transaction.cash_collected ?? 0);
-    if (quantity > 0 && unitPrice <= 0) account.unresolved = true;
+    const lines = transaction.restock_lines && transaction.restock_lines.length > 0
+      ? transaction.restock_lines
+      : [{ product_id: transaction.product_id, product_name: transaction.product_name, quantity: Number(transaction.stock_added ?? 0), free_quantity: 0, chargeable_value: '', unit_price: String(transaction.unit_price ?? '') }];
+    for (const line of lines) {
+      const account = ensure(transaction.vendor_id, line.product_id, transaction.vendor_name, line.product_name);
+      const quantity = Number(line.quantity ?? 0);
+      const unitPrice = Number(line.unit_price ?? 0) || Number(prices.get(line.product_id) ?? 0);
+      const chargeableValue = line.chargeable_value !== '' && line.chargeable_value != null
+        ? Number(line.chargeable_value)
+        : quantity > 0 && unitPrice > 0 ? quantity * unitPrice : 0;
+      account.supplied_quantity += quantity;
+      account.expected_cash += chargeableValue;
+      if (quantity > 0 && chargeableValue <= 0 && unitPrice <= 0) account.unresolved = true;
+    }
+    if (transaction.payment_allocations && transaction.payment_allocations.length > 0) {
+      for (const allocation of transaction.payment_allocations) {
+        ensure(transaction.vendor_id, allocation.product_id, transaction.vendor_name).cash_received += Number(allocation.amount || 0);
+      }
+    } else if (!transaction.payment_source_recorded) {
+      ensure(transaction.vendor_id, transaction.product_id, transaction.vendor_name, transaction.product_name).cash_received += Number(transaction.cash_collected ?? 0);
+    }
   }
 
   for (const inventory of inventories) {
@@ -61,13 +105,18 @@ export function calculateVendorProductAccounts(
     account.expected_cash += extraQuantity > 0 && unitValue > 0 ? extraQuantity * unitValue : 0;
     if (extraQuantity > 0 && unitValue <= 0) account.unresolved = true;
     const removedQuantity = Number(inventory.transfer_out_quantity ?? 0) + Number(inventory.retrieval_quantity ?? 0);
+    // Product Summary represents the current attributable product account, so
+    // remove stock movements from both its quantity and monetary obligation.
+    // retrieval_quantity is already signed by /api/vendorinventory, which
+    // means a compensating reversal restores the original quantity/value.
+    account.supplied_quantity -= removedQuantity;
     account.expected_cash -= removedQuantity > 0 && unitValue > 0 ? removedQuantity * unitValue : 0;
     if (removedQuantity > 0 && unitValue <= 0) account.unresolved = true;
   }
 
   return Array.from(accounts.values()).map(({ unresolved, ...account }) => ({
     ...account,
-    balance_owed: unresolved ? null : Math.max(account.expected_cash - account.cash_received, 0),
+    balance_owed: unresolved ? null : account.expected_cash - account.cash_received,
   }));
 }
 

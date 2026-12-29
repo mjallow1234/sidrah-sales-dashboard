@@ -65,7 +65,7 @@ export async function createSalesRepInTransaction(db: RepositoryDbClient, payloa
   const salesRepId = await getNextSequentialSalesRepId(db);
   const now = new Date();
   const nowDate = now.toISOString().slice(0, 10);
-  const nowDateTime = now.toISOString();
+  const nowDateTime = now.toISOString().slice(0, 19).replace('T', ' ');
 
   return new SalesRepRepository(db).create({
     sales_rep_id: salesRepId,
@@ -111,7 +111,7 @@ export async function updateSalesRep(salesRepId: string, payload: Record<string,
     updates.updated_by = payload.updated_by === null ? null : String(payload.updated_by);
   }
 
-  updates.last_updated = new Date().toISOString();
+  updates.last_updated = new Date().toISOString().slice(0, 19).replace('T', ' ');
 
   return repository.update(salesRepId, updates as any);
 }

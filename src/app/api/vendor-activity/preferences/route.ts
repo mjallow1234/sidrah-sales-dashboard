@@ -14,5 +14,3 @@ export async function PUT(request: NextRequest) {
   try { return Response.json({ status: 'success', data: await saveVendorActivityPreferences(session.userId ?? '', await request.json()) }); }
   catch (error: any) { return Response.json({ status: 'error', message: error?.message ?? String(error) }, { status: 400 }); }
 }
-
-

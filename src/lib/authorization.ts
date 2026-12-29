@@ -196,6 +196,9 @@ export function canAccessPath(role: string | undefined, pathname: string): boole
     return isAdminOrSupervisorRole(role);
   }
 
+  if (pathname === '/commission' || pathname.startsWith('/commission/')) return isAdminRole(role);
+  if (pathname === '/my-commission') return isAgentRole(role) || isAdminRole(role);
+
   if (isFactoryPath(pathname)) {
     return isFactoryRole(role);
   }
@@ -284,6 +287,9 @@ export function canViewLink(role: string | undefined, href: string): boolean {
   if (href === '/accountability' || href.startsWith('/accountability/')) {
     return isAdminOrSupervisorRole(role);
   }
+
+  if (href === '/commission' || href.startsWith('/commission/')) return isAdminRole(role);
+  if (href === '/my-commission') return isAgentRole(role) || isAdminRole(role);
 
   if (isFactoryPath(href)) {
     return isFactoryRole(role);

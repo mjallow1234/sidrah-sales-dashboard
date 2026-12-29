@@ -9,11 +9,6 @@ import { ActivityDetailModal } from '@/components/admin-activity/activity-detail
 import { Button } from '@/components/ui/button';
 
 export default function AdminActivityPage() {
-  const { data: activities = [], isLoading, isError } = useAdminActivityQuery();
-  const { data: vendors = [] } = useVendorsQuery();
-  const { data: products = [] } = useProductsQuery();
-  const { data: appUsers = [] } = useAppUsersQuery();
-
   const [selectedActivity, setSelectedActivity] = useState<null | import('@/lib/types').AdminActivityRecord>(null);
   const [filters, setFilters] = useState({
     startDate: '',
@@ -24,6 +19,10 @@ export default function AdminActivityPage() {
     productId: '',
     search: '',
   });
+  const { data: activities = [], isLoading, isError } = useAdminActivityQuery(filters);
+  const { data: vendors = [] } = useVendorsQuery();
+  const { data: products = [] } = useProductsQuery();
+  const { data: appUsers = [] } = useAppUsersQuery();
 
   const filtered = useMemo(() => {
     return activities.filter((activity) => {

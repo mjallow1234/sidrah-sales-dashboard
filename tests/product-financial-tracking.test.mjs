@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const migration = fs.readFileSync(new URL('../db/migrations/0055_product_financial_tracking.sql', import.meta.url), 'utf8');
+const service = fs.readFileSync(new URL('../src/services/productFinancialTrackingService.ts', import.meta.url), 'utf8');
+const repository = fs.readFileSync(new URL('../src/repositories/ProductFinancialTrackingRepository.ts', import.meta.url), 'utf8');
+const visitService = fs.readFileSync(new URL('../src/services/visitService.ts', import.meta.url), 'utf8');
+const visitForm = fs.readFileSync(new URL('../src/components/forms/visit-form.tsx', import.meta.url), 'utf8');
+const paymentContextRoute = fs.readFileSync(new URL('../src/app/api/visit/payment-context/route.ts', import.meta.url), 'utf8');
+const transactionsRoute = fs.readFileSync(new URL('../src/app/api/transactions/route.ts', import.meta.url), 'utf8');
+const transactionTable = fs.readFileSync(new URL('../src/components/vendors/transaction-table.tsx', import.meta.url), 'utf8');
+const vendorProductBalances = fs.readFileSync(new URL('../src/lib/reporting/vendorProductBalances.ts', import.meta.url), 'utf8');
+const vendorDetails = fs.readFileSync(new URL('../src/components/vendors/vendor-details-shell.tsx', import.meta.url), 'utf8');
+
+for (const table of ['product_payment_sources', 'product_payment_allocation_entries', 'product_obligation_events', 'product_accountability_evidence']) {
+  assert.match(migration, new RegExp(`CREATE TABLE ${table}`));
+}
+assert.match(migration, /append-only/);
+assert.match(migration, /UNIQUE KEY ux_product_payment_source_operation/);
+assert.match(migration, /UNIQUE KEY ux_product_payment_allocation_operation/);
+assert.match(service, /allocation_method: 'fifo'/);
+assert.match(service, /allocation_method: 'excess'/);
+assert.match(service, /freeStockAuthorized/);
+assert.match(service, /validateActivationTransition/);
+assert.match(service, /recordAccountabilityEvidence/);
+assert.match(service, /function entirelyUnpaidUnits/);
+assert.match(service, /const available = entirelyUnpaidUnits\(obligation\)/);
+assert.doesNotMatch(service, /if \(cents\(obligation\.allocated_amount \?\? '0\.00'\) > 0n\) continue/);
+assert.match(service, /paymentDisposition/);
+assert.match(service, /previously recovered from partially paid stock/);
+assert.match(service, /signedCents\(row\.outstanding_value/);
+assert.match(repository, /findEligibleObligations/);
+assert.match(repository, /removed_value/);
+assert.match(visitService, /payment_allocations/);
+assert.match(visitService, /allocations: payload\.payment_allocations/);
+assert.match(visitService, /primaryFreeStockReason/);
+assert.match(visitService, /line\.free_reason/);
+assert.match(visitService, /documented reason/);
+assert.match(visitService, /cash_collector_user_id/);
+assert.match(visitService, /cash collector is required/);
+assert.match(visitForm, /Allocate this collection/);
+assert.match(visitForm, /Cash Collector/);
+assert.match(visitForm, /Current Accountable Agent/);
+assert.match(visitForm, /Expected vendor balance after this visit/);
+assert.match(paymentContextRoute, /assertAgentCanOperateVendor/);
+assert.match(paymentContextRoute, /cash_collectors/);
+assert.match(transactionsRoute, /product_obligations/);
+assert.match(transactionsRoute, /restock_lines/);
+assert.match(transactionTable, /Products supplied in this visit/);
+assert.match(vendorProductBalances, /transactionSuppliedQuantity/);
+assert.match(vendorProductBalances, /payment_allocations/);
+for (const field of ['historical_chargeable_quantity', 'retrieved_quantity', 'transferred_in_quantity', 'transferred_out_quantity', 'net_chargeable_value', 'net_free_quantity']) assert.match(repository, new RegExp(field));
+assert.match(vendorDetails, /Historical supplied value/);
+assert.match(vendorDetails, /Net chargeable value/);
+assert.match(vendorDetails, /Transferred out/);
+console.log('product-financial-tracking.test.mjs passed');

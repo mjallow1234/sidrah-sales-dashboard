@@ -128,8 +128,10 @@ export async function GET(request: NextRequest) {
           AND asm.product_id = vendor_inventory.product_id
       ), 0) AS transfer_out_quantity,
       COALESCE((
-        SELECT SUM(asm.quantity)
+        SELECT SUM(CASE WHEN reversal.reversal_id IS NULL THEN asm.quantity ELSE 0 END)
         FROM admin_stock_movements asm
+        LEFT JOIN admin_stock_retrieval_reversals reversal
+          ON reversal.original_admin_stock_movement_id = asm.admin_stock_movement_id
         WHERE asm.movement_type = 'retrieval'
           AND asm.source_vendor_id = vendor_inventory.vendor_id
           AND asm.product_id = vendor_inventory.product_id

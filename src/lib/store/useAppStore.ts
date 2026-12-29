@@ -1,6 +1,13 @@
 import { create } from 'zustand';
 import type { Vendor } from '@/lib/types';
 
+export interface RestockProductDraft {
+  product_id: string;
+  quantity: number;
+  free_quantity: number;
+  free_reason: string;
+}
+
 interface VisitDraft {
   vendor_id: string;
   product_id: string;
@@ -9,9 +16,12 @@ interface VisitDraft {
   payment_method: string;
   payment_reference: string;
   cash_collected: number;
+  cash_collector_user_id: string;
   cash_collection_date: string;
   stock_added: number;
   notes: string;
+  payment_allocations: Array<{ product_id: string; amount: number }>;
+  restock_products: RestockProductDraft[];
 }
 
 function getLocalDateString(): string {
@@ -42,9 +52,12 @@ export const useAppStore = create<AppState>((set) => ({
     payment_method: 'cash',
     payment_reference: '',
     cash_collected: 0,
+    cash_collector_user_id: '',
     cash_collection_date: getLocalDateString(),
     stock_added: 0,
     notes: '',
+    payment_allocations: [],
+    restock_products: [],
   },
   errorMessage: null,
   setSearchQuery: (query) => set({ searchQuery: query }),
@@ -60,9 +73,12 @@ export const useAppStore = create<AppState>((set) => ({
         payment_method: 'cash',
         payment_reference: '',
         cash_collected: 0,
+        cash_collector_user_id: '',
         cash_collection_date: getLocalDateString(),
         stock_added: 0,
         notes: '',
+        payment_allocations: [],
+        restock_products: [],
       },
     }),
   setErrorMessage: (message) => set({ errorMessage: message }),

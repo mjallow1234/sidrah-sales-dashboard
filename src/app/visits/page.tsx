@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { VisitShell } from '@/components/visits/visit-shell';
 
 export default function VisitsPage() {
@@ -8,7 +9,9 @@ export default function VisitsPage() {
           <p className="text-sm uppercase tracking-[0.24em] text-sidrah-500">Record visit</p>
           <h1 className="mt-3 text-2xl font-semibold text-slate-900">Capture stock and cash quickly</h1>
         </section>
-        <VisitShell />
+        <Suspense fallback={<div className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">Loading visit form…</div>}>
+          <VisitShell />
+        </Suspense>
       </div>
     </main>
   );

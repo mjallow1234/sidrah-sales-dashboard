@@ -6,10 +6,10 @@ import { createProduct, getProducts, getProduct, updateProduct } from '@/lib/api
 import { createSalesRep, getSalesReps, getSalesRep, updateSalesRep } from '@/lib/api/salesreps';
 import { getStats } from '@/lib/api/stats';
 import { bulkAssignAccountability, bulkAssignVendors, correctSecondaryIds, createVendor, deleteVendor, fetchVendorById, fetchVendors, fetchPaginatedVendors, fetchVendorStatistics, previewSecondaryIdCorrections, updateVendor, type BulkAccountabilityPayload, type BulkVendorAssignmentPayload } from '@/lib/api/vendors';
-import { createVisit, createSupply, getTransactions, getTransactionsByVendor, type TransactionQueryFilters } from '@/lib/api/transactions';
+import { createVisit, createSupply, getTransactions, getTransactionsByVendor, getVisitPaymentContext, type TransactionQueryFilters } from '@/lib/api/transactions';
 import { addDeliveryComment, addDeliveryItems, claimDelivery, createDelivery, decideAccountabilityTransfer, getAccountabilityAgents, getAccountabilityTransfers, getDelivery, getDeliveryAccountability, getDeliveries, getDeliveryActivity, getDeliveryPreparationSummary, getForemanDeliveryPreparationSummary, getDeliveryUsers, initiateAccountabilityTransfer, markDeliveryDelivered, recordAccountabilityCollection, recordAccountabilityReturn, reassignDelivery, cancelDelivery, updateDeliveryDate, updateDeliveryDetails, type DeliveryUserOption } from '@/lib/api/deliveries';
-import { reverseVisit, transferStock, retrieveStock, resolveVendorInventoryValuation } from '@/lib/api/adminStock';
-import { getAdminActivity } from '@/lib/api/adminActivity';
+import { reverseVisit, transferStock, retrieveStock, resolveVendorInventoryValuation, getProductObligations } from '@/lib/api/adminStock';
+import { compensateStockRetrievalDisposition, getAdminActivity, getStockRetrievalReversalPreview, reverseStockRetrieval } from '@/lib/api/adminActivity';
 import { getInventoryRecords, getInventoryByVendor, getVendorInventory, getAllVendorInventory, getVendorInventoryByVendorAndProduct, getVendorBalances, getVendorsOwing } from '@/lib/api/inventory';
 import { getVendorIntelligence } from '@/lib/api/intelligence';
 import { getFactoryInventory, getFactoryMovements, createFactoryMovement, editFactoryMovement, reverseFactoryMovement, getFactoryRevisions } from '@/lib/api/factory';
@@ -19,6 +19,7 @@ import { DEFAULT_DASHBOARD_STATS, type AdminActivityRecord, type DashboardStats,
 import type { SessionVerificationResult } from '@/lib/session';
 import { getVendorActivity, getVendorActivityPreferences, saveVendorActivityPreferences } from '@/lib/api/vendorActivity';
 import type { VendorActivityFilters, VendorActivityPreferences } from '@/lib/vendorActivityTypes';
+import { getVendorProductFinancials } from '@/lib/api/productFinancials';
 
 export interface PaginatedResult<T> {
   status: string;
@@ -50,6 +51,15 @@ export function useVendorsQuery(filters?: { salesRepId?: string; sales_rep_id?: 
     staleTime: 5 * 60 * 1000,
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
+  });
+}
+
+export function useVendorProductFinancialsQuery(vendorId: string, enabled = true) {
+  return useQuery({
+    queryKey: ['vendorProductFinancials', vendorId],
+    queryFn: () => getVendorProductFinancials(vendorId),
+    enabled: enabled && Boolean(vendorId),
+    staleTime: 30 * 1000,
   });
 }
 
@@ -144,6 +154,15 @@ export function useVendorInventoryByVendorAndProductQuery(vendorId: string, prod
   });
 }
 
+export function useVisitPaymentContextQuery(vendorId: string) {
+  return useQuery({
+    queryKey: ['visitPaymentContext', vendorId],
+    queryFn: () => getVisitPaymentContext(vendorId),
+    enabled: Boolean(vendorId),
+    staleTime: 15 * 1000,
+  });
+}
+
 export function useVendorBalanceQuery(vendorId: string) {
   return useQuery<VendorBalance | null>({
     queryKey: ['vendorBalance', vendorId],
@@ -183,6 +202,9 @@ export function useTransactionsQuery(filters?: TransactionQueryFilters, enabled 
         updated_by_identity_key: log.updated_by_identity_key,
         opening_stock: Number(log.opening_stock) || 0,
         stock_added: Number(log.stock_added) || 0,
+        restock_lines: Array.isArray(log.restock_lines) ? log.restock_lines : [],
+        payment_allocations: Array.isArray(log.payment_allocations) ? log.payment_allocations : [],
+        payment_source_recorded: Boolean(log.payment_source_recorded),
         unit_price: Number(log.unit_price) || 0,
         cash_collected: Number(log.cash_collected) || 0,
         cash_collected_exact: log.cash_collected_exact == null ? '0.00' : String(log.cash_collected_exact),
@@ -381,6 +403,9 @@ export function useTransactionsByVendorQuery(vendorId: string) {
         sales_rep_name: log.sales_rep_name,
         opening_stock: Number(log.opening_stock) || 0,
         stock_added: Number(log.stock_added) || 0,
+        restock_lines: Array.isArray(log.restock_lines) ? log.restock_lines : [],
+        payment_allocations: Array.isArray(log.payment_allocations) ? log.payment_allocations : [],
+        payment_source_recorded: Boolean(log.payment_source_recorded),
         cash_collected: Number(log.cash_collected) || 0,
         cash_collection_date: log.cash_collection_date,
         effective_cash_collection_date: log.effective_cash_collection_date,
@@ -767,6 +792,15 @@ export function useTransferStockMutation() {
   });
 }
 
+export function useProductObligationsQuery(vendorId: string, productId: string, enabled = true) {
+  return useQuery({
+    queryKey: ['productObligations', vendorId, productId],
+    queryFn: () => getProductObligations(vendorId, productId),
+    enabled: enabled && Boolean(vendorId && productId),
+    staleTime: 0,
+  });
+}
+
 export function useRetrieveStockMutation() {
   const queryClient = useQueryClient();
   return useMutation<any, Error, Parameters<typeof retrieveStock>[0]>({
@@ -819,5 +853,42 @@ export function useAdminActivityQuery(filters?: { startDate?: string; endDate?: 
     staleTime: 5 * 60 * 1000,
     refetchOnWindowFocus: false,
     enabled: options?.enabled ?? true,
+  });
+}
+
+export function useStockRetrievalReversalPreviewQuery(movementId: string | null) {
+  return useQuery({
+    queryKey: ['stockRetrievalReversalPreview', movementId],
+    queryFn: () => getStockRetrievalReversalPreview(movementId as string),
+    enabled: Boolean(movementId),
+    staleTime: 0,
+  });
+}
+
+export function useReverseStockRetrievalMutation() {
+  const queryClient = useQueryClient();
+  return useMutation<any, Error, { movement_id: string; reason: string; operation_id?: string }>({
+    mutationFn: reverseStockRetrieval,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['adminActivity'] });
+      queryClient.invalidateQueries({ queryKey: ['vendorInventory'] });
+      queryClient.invalidateQueries({ queryKey: ['vendorBalance'] });
+      queryClient.invalidateQueries({ queryKey: ['vendorProductFinancials'] });
+      queryClient.invalidateQueries({ queryKey: ['inventory'] });
+      queryClient.invalidateQueries({ queryKey: ['vendorsOwing'] });
+    },
+  });
+}
+
+export function useCompensateStockRetrievalDispositionMutation() {
+  const queryClient = useQueryClient();
+  return useMutation<any, Error, { movement_id: string; reason: string }>({
+    mutationFn: compensateStockRetrievalDisposition,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['adminActivity'] });
+      queryClient.invalidateQueries({ queryKey: ['vendorBalance'] });
+      queryClient.invalidateQueries({ queryKey: ['vendorProductFinancials'] });
+      queryClient.invalidateQueries({ queryKey: ['transactionsByVendor'] });
+    },
   });
 }

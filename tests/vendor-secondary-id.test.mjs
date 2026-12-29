@@ -56,7 +56,7 @@ test('unrelated edits preserve IDs while an Acquired By correction regenerates f
   const form = read('src/components/forms/vendor-form.tsx');
   const updateBlock = service.slice(service.indexOf('export async function updateVendor('));
   assert.match(updateBlock, /return transaction\(async \(connection\)/);
-  assert.match(updateBlock, /SELECT vendor_type_id, acquired_by, secondary_vendor_id FROM vendors WHERE vendor_id = \? FOR UPDATE/);
+  assert.match(updateBlock, /SELECT location, vendor_type_id, acquired_by, secondary_vendor_id FROM vendors WHERE vendor_id = \? FOR UPDATE/);
   assert.match(updateBlock, /const acquiredByChanged = updates\.acquired_by !== undefined && updates\.acquired_by !== current\.acquired_by/);
   assert.match(updateBlock, /if \(acquiredByChanged \|\| current\.secondary_vendor_id === null \|\| current\.secondary_vendor_id === undefined\)/);
   assert.match(updateBlock, /updates\.vendor_type_id === undefined \? current\.vendor_type_id : updates\.vendor_type_id/);
@@ -287,7 +287,7 @@ test('create, edit, and backfill share the Vendors ID-sequence lock before alloc
   const create = service.slice(service.indexOf('export async function createVendor('), service.indexOf('export async function updateVendor('));
   const update = service.slice(service.indexOf('export async function updateVendor('));
   assert.ok(create.indexOf("lockForUpdate('Vendors')") < create.indexOf('allocateSecondaryVendorId('));
-  assert.ok(update.indexOf("lockForUpdate('Vendors')") < update.indexOf('SELECT vendor_type_id, acquired_by, secondary_vendor_id FROM vendors WHERE vendor_id = ? FOR UPDATE'));
+  assert.ok(update.indexOf("lockForUpdate('Vendors')") < update.indexOf('SELECT location, vendor_type_id, acquired_by, secondary_vendor_id FROM vendors WHERE vendor_id = ? FOR UPDATE'));
   const idSequenceRepository = read('src/repositories/IdSequenceRepository.ts');
   assert.match(idSequenceRepository, /lockForUpdate\(entityName: string\)[\s\S]*FOR UPDATE/);
 });

@@ -45,43 +45,6 @@ export class ProductRepository extends BaseRepository {
     super(db);
   }
 
-  public async getUnitPriceForUpdate(productId: string): Promise<string> {
-    const [rows] = await this.execute<any[]>(
-      'SELECT default_unit_price FROM products WHERE product_id = ? LIMIT 1 FOR UPDATE',
-      [productId],
-    );
-    if (rows.length === 0) throw new NotFoundError('Product', productId);
-    return String(rows[0].default_unit_price);
-  }
-
-  public async countUnmappedLegacySupplyVisits(productId: string): Promise<number> {
-    const [rows] = await this.execute<any[]>(
-      `SELECT COUNT(*) AS pending_count
-       FROM visit_logs vl
-       LEFT JOIN visit_price_valuation_snapshots snapshot ON snapshot.visit_id = vl.visit_id
-       WHERE vl.product_id = ? AND vl.stock_added > 0
-         AND COALESCE(vl.unit_price, 0) <= 0 AND snapshot.visit_id IS NULL`,
-      [productId],
-    );
-    return Number(rows[0]?.pending_count ?? 0);
-  }
-
-  public async recordPriceChange(change: {
-    price_change_id: string;
-    product_id: string;
-    previous_unit_price: string;
-    new_unit_price: string;
-    changed_by: string;
-    change_reason: string;
-  }): Promise<void> {
-    await this.execute(
-      `INSERT INTO product_price_changes
-        (price_change_id, product_id, previous_unit_price, new_unit_price, changed_by, change_reason)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [change.price_change_id, change.product_id, change.previous_unit_price, change.new_unit_price, change.changed_by, change.change_reason],
-    );
-  }
-
   private mapRow(row: any): Product {
     return {
       product_id: String(row.product_id),
@@ -120,6 +83,43 @@ export class ProductRepository extends BaseRepository {
       throw new NotFoundError('Product', productId);
     }
     return this.mapRow(rows[0]);
+  }
+
+  public async getUnitPriceForUpdate(productId: string): Promise<string> {
+    const [rows] = await this.execute<any[]>(
+      'SELECT default_unit_price FROM products WHERE product_id = ? LIMIT 1 FOR UPDATE',
+      [productId],
+    );
+    if (rows.length === 0) throw new NotFoundError('Product', productId);
+    return String(rows[0].default_unit_price);
+  }
+
+  public async countUnmappedLegacySupplyVisits(productId: string): Promise<number> {
+    const [rows] = await this.execute<any[]>(
+      `SELECT COUNT(*) AS pending_count
+       FROM visit_logs vl
+       LEFT JOIN visit_price_valuation_snapshots snapshot ON snapshot.visit_id = vl.visit_id
+       WHERE vl.product_id = ? AND vl.stock_added > 0
+         AND COALESCE(vl.unit_price, 0) <= 0 AND snapshot.visit_id IS NULL`,
+      [productId],
+    );
+    return Number(rows[0]?.pending_count ?? 0);
+  }
+
+  public async recordPriceChange(change: {
+    price_change_id: string;
+    product_id: string;
+    previous_unit_price: string;
+    new_unit_price: string;
+    changed_by: string;
+    change_reason: string;
+  }): Promise<void> {
+    await this.execute(
+      `INSERT INTO product_price_changes
+        (price_change_id, product_id, previous_unit_price, new_unit_price, changed_by, change_reason)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [change.price_change_id, change.product_id, change.previous_unit_price, change.new_unit_price, change.changed_by, change.change_reason],
+    );
   }
 
   public async findAll(): Promise<Product[]> {

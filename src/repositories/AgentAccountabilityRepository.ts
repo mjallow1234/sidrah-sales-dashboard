@@ -41,10 +41,10 @@ export class AgentAccountabilityRepository extends BaseRepository {
     handovers: Array<{ handover_id: string; amount: number; expected_amount: number; variance: number; status: string; company_receiver?: string; handover_at: string; allocations: Array<{ collection_event_id: string; amount: number; vendor_id: string; vendor_name: string; delivery_id?: string; source_visit_id?: string; collection_amount: number }> }>;
   }> {
     const [assignmentRows] = await this.db.execute<any[]>(`SELECT a.assignment_id, a.vendor_id, v.vendor_name, a.starting_balance, vb.balance_owed AS current_balance,
-GREATEST(0, COALESCE((SELECT SUM(-ce.amount_delta) FROM agent_accountability_events ce WHERE ce.vendor_id = a.vendor_id AND ce.source_visit_id IS NOT NULL AND ce.event_type = 'cash_collection' AND ce.event_status = 'posted'), 0)
+GREATEST(0, COALESCE((SELECT SUM(-ce.amount_delta) FROM agent_accountability_events ce WHERE ce.vendor_id = a.vendor_id AND ce.collector_user_id = :agent_user_id AND ce.source_visit_id IS NOT NULL AND ce.event_type = 'cash_collection' AND ce.event_status = 'posted'), 0)
       - COALESCE((SELECT SUM(ha.amount) FROM agent_cash_handover_allocations ha WHERE ha.vendor_id = a.vendor_id), 0)) AS pending_cash,
       a.assigned_at, a.assigned_by, a.status FROM agent_vendor_accountability_assignments a JOIN vendors v ON v.vendor_id = a.vendor_id LEFT JOIN vendor_balances vb ON vb.vendor_id = a.vendor_id WHERE a.agent_user_id = :agent_user_id ORDER BY a.assigned_at DESC`, { agent_user_id: agentUserId });
-    const [eventRows] = await this.db.execute<any[]>(`SELECT e.event_id, e.event_type, e.amount_delta, e.vendor_id, v.vendor_name, e.delivery_id, e.source_visit_id, e.payment_method, e.occurred_at, e.event_status FROM agent_accountability_events e JOIN vendors v ON v.vendor_id = e.vendor_id WHERE e.agent_user_id = :agent_user_id ORDER BY e.occurred_at ASC, e.event_id ASC`, { agent_user_id: agentUserId });
+    const [eventRows] = await this.db.execute<any[]>(`SELECT e.event_id, e.event_type, e.amount_delta, e.vendor_id, v.vendor_name, e.delivery_id, e.source_visit_id, e.payment_method, e.occurred_at, e.event_status FROM agent_accountability_events e JOIN vendors v ON v.vendor_id = e.vendor_id WHERE (e.agent_user_id = :agent_user_id AND e.event_type <> 'cash_collection') OR (e.collector_user_id = :agent_user_id AND e.event_type = 'cash_collection') ORDER BY e.occurred_at ASC, e.event_id ASC`, { agent_user_id: agentUserId });
     const [handoverRows] = await this.db.execute<any[]>(`SELECT h.handover_id, h.amount, h.cash_collected_at_record, h.variance, h.status, h.company_receiver, h.handover_at, a.collection_event_id, a.amount AS allocated_amount, ce.amount_delta AS collection_delta, ce.vendor_id, v.vendor_name, ce.delivery_id, ce.source_visit_id FROM agent_cash_handovers h LEFT JOIN agent_cash_handover_allocations a ON a.handover_id = h.handover_id LEFT JOIN agent_accountability_events ce ON ce.event_id = a.collection_event_id LEFT JOIN vendors v ON v.vendor_id = ce.vendor_id WHERE h.agent_user_id = :agent_user_id ORDER BY h.handover_at DESC, h.handover_id DESC`, { agent_user_id: agentUserId });
     const handoverMap = new Map<string, any>();
     for (const row of handoverRows ?? []) {
@@ -223,11 +223,18 @@ GREATEST(0, COALESCE((SELECT SUM(-ce.amount_delta) FROM agent_accountability_eve
       { visit_id: input.visit_id, operation_id: input.operation_id },
     );
     if (existing?.length || input.amount <= 0) return;
+    const [assignmentRows] = await this.db.execute<any[]>(
+      `SELECT agent_user_id FROM agent_vendor_accountability_assignments
+       WHERE vendor_id = :vendor_id AND status = 'active'
+       ORDER BY assigned_at DESC LIMIT 1`,
+      { vendor_id: input.vendor_id },
+    );
+    const accountableAgentUserId = String(assignmentRows[0]?.agent_user_id ?? input.collector_user_id);
     const [cases] = await this.db.execute<any[]>(
       `SELECT c.* FROM agent_accountability_cases c
-       WHERE c.vendor_id = :vendor_id AND c.accountable_agent_user_id = :agent_user_id AND c.status = 'active'
+       WHERE c.vendor_id = :vendor_id AND c.accountable_agent_user_id = :accountable_agent_user_id AND c.status = 'active'
        LIMIT 2 FOR UPDATE`,
-      { vendor_id: input.vendor_id, agent_user_id: input.collector_user_id },
+      { vendor_id: input.vendor_id, accountable_agent_user_id: accountableAgentUserId },
     );
     const accountabilityCase = cases?.length === 1 ? cases[0] : null;
     await this.db.execute(
@@ -242,9 +249,9 @@ GREATEST(0, COALESCE((SELECT SUM(-ce.amount_delta) FROM agent_accountability_eve
         event_id: `AAC_VISIT_${input.visit_id}`,
         operation_id: input.operation_id,
         case_id: accountabilityCase?.case_id ?? null,
-        // Cash accountability belongs to the authenticated user who physically
-        // collected the money. A delivery case is optional context for visits.
-        agent_user_id: input.collector_user_id,
+        // Product accountability remains with the vendor's accountable agent;
+        // collector_user_id records who physically received the cash.
+        agent_user_id: accountableAgentUserId,
         vendor_id: input.vendor_id,
         delivery_id: accountabilityCase?.delivery_id ?? null,
         amount_delta: -input.amount,
@@ -320,16 +327,12 @@ GREATEST(0, COALESCE((SELECT SUM(-ce.amount_delta) FROM agent_accountability_eve
   }>> {
     const [rows] = await this.db.execute<any[]>(`SELECT u.user_id AS agent_user_id, u.name AS agent_name,
       COALESCE((SELECT SUM(e.amount_delta) FROM agent_accountability_events e WHERE e.agent_user_id = u.user_id AND e.event_type = 'pending_delivery' AND e.event_status = 'pending'), 0) AS pending_stock_accountability,
-      COALESCE((SELECT SUM(vb.balance_owed +
-GREATEST(0, COALESCE((SELECT SUM(-ce.amount_delta) FROM agent_accountability_events ce WHERE ce.vendor_id = a.vendor_id AND ce.source_visit_id IS NOT NULL AND ce.event_type = 'cash_collection' AND ce.event_status = 'posted'), 0)
-        - COALESCE((SELECT SUM(ha.amount) FROM agent_cash_handover_allocations ha WHERE ha.vendor_id = a.vendor_id), 0)))
+      COALESCE((SELECT SUM(vb.balance_owed)
         FROM agent_vendor_accountability_assignments a JOIN vendor_balances vb ON vb.vendor_id = a.vendor_id WHERE a.agent_user_id = u.user_id AND a.status = 'active'), 0) AS active_stock_accountability,
-      COALESCE((SELECT SUM(vb.balance_owed +
-GREATEST(0, COALESCE((SELECT SUM(-ce.amount_delta) FROM agent_accountability_events ce WHERE ce.vendor_id = a.vendor_id AND ce.source_visit_id IS NOT NULL AND ce.event_type = 'cash_collection' AND ce.event_status = 'posted'), 0)
-        - COALESCE((SELECT SUM(ha.amount) FROM agent_cash_handover_allocations ha WHERE ha.vendor_id = a.vendor_id), 0)))
+      COALESCE((SELECT SUM(vb.balance_owed)
         FROM agent_vendor_accountability_assignments a JOIN vendor_balances vb ON vb.vendor_id = a.vendor_id WHERE a.agent_user_id = u.user_id AND a.status = 'active'), 0) AS stock_accountability,
       COALESCE((SELECT -SUM(e.amount_delta) FROM agent_accountability_events e WHERE e.agent_user_id = u.user_id AND e.event_type = 'stock_return' AND e.event_status = 'posted'), 0) AS stock_returned,
-      COALESCE((SELECT -SUM(e.amount_delta) FROM agent_accountability_events e WHERE e.agent_user_id = u.user_id AND e.event_type = 'cash_collection' AND e.event_status = 'posted'), 0) AS cash_collected,
+      COALESCE((SELECT -SUM(e.amount_delta) FROM agent_accountability_events e WHERE e.collector_user_id = u.user_id AND e.event_type = 'cash_collection' AND e.event_status = 'posted'), 0) AS cash_collected,
       COALESCE((SELECT SUM(h.amount) FROM agent_cash_handovers h WHERE h.agent_user_id = u.user_id), 0) AS cash_handed_over,
       (SELECT COUNT(*) FROM agent_accountability_cases c WHERE c.accountable_agent_user_id = u.user_id AND c.status = 'active') AS active_case_count
       FROM app_users u WHERE u.role = 'agent' ORDER BY u.name ASC`);

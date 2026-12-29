@@ -30,7 +30,6 @@ function mapVisitLogRow(row: any): Record<string, unknown> {
     sales_rep_id: String(row.sales_rep_id),
     sales_rep_name: row.sales_rep_name === null ? undefined : String(row.sales_rep_name),
     opening_stock: Number(row.opening_stock) || 0,
-    stock_sold: Number(row.stock_sold) || 0,
     stock_added: Number(row.stock_added) || 0,
     cash_collected: Number(row.cash_collected) || 0,
     cash_collection_date: row.cash_collection_date == null ? undefined : formatDateValue(row.cash_collection_date),

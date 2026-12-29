@@ -13,6 +13,10 @@ import { multiplyDecimalByInteger } from '@/lib/reporting/financialDecimal.mjs';
 import { nonNegativeInteger } from '@/lib/visitSupplyInput.mjs';
 import { lockReturnableSourceGate, recordVisitObligations } from '@/services/returnableItemsService';
 import { assertAgentCanOperateVendor } from '@/services/vendorAccess';
+import { captureProductObligation } from '@/services/productFinancialTrackingService';
+import { ProductFinancialTrackingRepository } from '@/repositories/ProductFinancialTrackingRepository';
+import { resolveCurrentAccountableAgent } from '@/services/vendorAccountabilityAssignment';
+import { isAdminOrSupervisorRole } from '@/lib/authorization';
 
 export interface CreateSupplyPayload {
   vendor_id: string;
@@ -26,6 +30,9 @@ export interface CreateSupplyPayload {
   actor_role?: string;
   actor_user_id?: string;
   actor_sales_rep_id?: string;
+  free_stock_quantity?: number | string;
+  free_stock_reason?: string;
+  free_stock_authorized?: boolean;
 }
 
 export interface SupplyResult {
@@ -245,6 +252,8 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
   const vendorId = validateString(payload.vendor_id, 'vendor_id', true)!;
   const productId = validateString(payload.product_id, 'product_id', true)!;
   const quantity = validateQuantity(payload.quantity);
+  const requestedFreeQuantity = payload.free_stock_quantity === undefined ? 0 : nonNegativeInteger(payload.free_stock_quantity, 'free_stock_quantity');
+  if (requestedFreeQuantity > quantity) throw new ValidationError('free_stock_quantity cannot exceed quantity.');
   const date = toDateString(payload.date);
   const notes = validateString(payload.notes, 'notes');
   const salesRepId = validateString(payload.sales_rep_id, 'sales_rep_id');
@@ -259,6 +268,9 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
   try {
     return await executeWithRetry(() => transaction(async (connection) => {
       await lockReturnableSourceGate(connection);
+      const trackingMode = await new ProductFinancialTrackingRepository(connection).getTrackingMode(true);
+      if (requestedFreeQuantity > 0 && trackingMode !== 'CAPTURING') throw new ValidationError('Free stock requires active product tracking.');
+      if (requestedFreeQuantity > 0 && (!isAdminOrSupervisorRole(payload.actor_role) || !payload.free_stock_authorized || !payload.free_stock_reason?.trim())) throw new ValidationError('Authorized free-stock reason is required.');
       now = formatSqlDateTime(new Date());
       nowDate = now.slice(0, 10);
       const journalRepo = new TransactionJournalRepository(connection);
@@ -313,6 +325,10 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
       if (vendorRows.length === 0) {
         throw new NotFoundError('Vendor', vendorId);
       }
+      const effectiveSalesRepId = salesRepId ?? String(vendorRows[0].sales_rep_id ?? '').trim();
+      if (!effectiveSalesRepId) {
+        throw new ValidationError('Assign a sales representative to this vendor before supplying stock.');
+      }
       assertAgentCanOperateVendor({ actorRole: payload.actor_role, actorSalesRepId: payload.actor_sales_rep_id, vendorSalesRepId: vendorRows[0].sales_rep_id });
 
       const [productRows] = await connection.execute<any[]>(
@@ -324,13 +340,14 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
       }
       const unitPriceSnapshot = String(productRows[0].default_unit_price ?? '0.00');
       const unitPrice = Number(unitPriceSnapshot) || 0;
-      const visitExpectedCashSnapshot = multiplyDecimalByInteger(unitPriceSnapshot, quantity);
+      const chargeableQuantity = quantity - requestedFreeQuantity;
+      const visitExpectedCashSnapshot = multiplyDecimalByInteger(unitPriceSnapshot, chargeableQuantity);
       const totalValue = Number(visitExpectedCashSnapshot);
 
-      if (salesRepId) {
+      if (effectiveSalesRepId) {
         const [salesRepRows] = await connection.execute<any[]>(
           'SELECT sales_rep_id FROM sales_reps WHERE sales_rep_id = ? LIMIT 1',
-          [salesRepId],
+          [effectiveSalesRepId],
         );
         if (salesRepRows.length === 0) {
           throw new ValidationError('Invalid sales_rep_id.');
@@ -394,7 +411,7 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
         date,
         vendor_id: vendorId,
         product_id: productId,
-        sales_rep_id: salesRepId ?? null,
+        sales_rep_id: effectiveSalesRepId,
         opening_stock: Number(vendorInventory.current_stock),
         stock_sold: 0,
         stock_added: quantity,
@@ -418,6 +435,22 @@ export async function createSupply(payload: CreateSupplyPayload): Promise<Supply
         quantity,
         occurredAt: now,
         actorUserId: payload.actor_user_id ?? null,
+      });
+      await captureProductObligation(connection, {
+        operationId: `PRODUCT_OBLIGATION_SUPPLY_${supplyVisitId}`,
+        sourceType: 'supply',
+        sourceVisitId: supplyVisitId,
+        sourceReference: requestedFreeQuantity > 0 ? `free_stock:${payload.free_stock_reason}` : null,
+        vendorId,
+        productId,
+        suppliedQuantity: quantity,
+        freeQuantity: requestedFreeQuantity,
+        unitPrice: unitPriceSnapshot,
+        suppliedAt: now,
+        accountableAgentUserId: await resolveCurrentAccountableAgent(connection, vendorId),
+        createdBy: payload.actor_user_id ?? null,
+        freeStockReason: payload.free_stock_reason ?? null,
+        freeStockAuthorized: payload.free_stock_authorized,
       });
       await idempotencyRepo.markCompleted(clientTransactionId, supplyLog.visit_id, now);
       await journal('visit_append', 'success');

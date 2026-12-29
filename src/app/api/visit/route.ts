@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { forbiddenResponse, getVerifiedSession, unauthorizedResponse } from '@/lib/session';
 import { isAgentRole, isSupervisorRole, isAdminOrSupervisorRole } from '@/lib/authorization';
+import { databaseOutcomeUnknownResponse } from '@/lib/apiErrorHandling.mjs';
 import { createVisit as createVisitLocally } from '@/services/visitService';
 
 export async function POST(request: NextRequest) {
@@ -36,6 +37,8 @@ export async function POST(request: NextRequest) {
       const result = await createVisitLocally(body);
       return NextResponse.json({ status: 'success', data: result });
     } catch (error) {
+      const ambiguous = databaseOutcomeUnknownResponse(error);
+      if (ambiguous) return ambiguous;
       const status = error instanceof Error && 'status' in error ? (error as any).status ?? 500 : 500;
       const message = error instanceof Error ? error.message : String(error);
       return NextResponse.json({ status: 'error', message }, { status });

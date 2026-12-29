@@ -15,8 +15,8 @@ test('vendor inventory response exposes retrieval quantities per vendor and prod
 
 test('vendor detail displays authoritative stored stock after retrievals', () => {
   const shell = read('src/components/vendors/vendor-details-shell.tsx');
-  assert.match(shell, /record\.retrieval_quantity/);
-  assert.match(shell, /Current attributable quantity[\s\S]*\{record\.current_stock\}/);
+  assert.match(shell, /roleIndependentRetrievalQuantity/);
+  assert.match(shell, /Current attributable quantity[\s\S]*\{currentStockTotal\}/);
 });
 
 test('retrieval and transfer mutations refresh affected vendor data', () => {

@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { forbiddenResponse, getVerifiedSession, unauthorizedResponse } from '@/lib/session';
-import { isAdminOrSupervisorRole } from '@/lib/authorization';
+import { isAdminOrSupervisorRole, isForemanRole } from '@/lib/authorization';
 import { query as dbQuery } from '@/lib/db';
 import type { Product } from '@/lib/types';
 import { createProduct } from '@/services/productService';
@@ -61,11 +61,16 @@ export async function GET(request: NextRequest) {
     const query = request.nextUrl.searchParams;
     const activeParam = query.get('active');
     const category = query.get('category') || undefined;
+    const productId = query.get('productId') || query.get('product_id') || undefined;
     const page = parsePositiveInt(query.get('page'), 1);
     const pageSize = Math.min(parsePositiveInt(query.get('pageSize'), DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
 
     const filters: string[] = [];
     const params: Record<string, unknown> = {};
+
+    if (isForemanRole(session.role)) {
+      filters.push('active = 1');
+    }
 
     if (activeParam !== null && activeParam !== undefined && activeParam !== '') {
       const normalizedActive = String(activeParam).trim().toLowerCase();
@@ -84,6 +89,10 @@ export async function GET(request: NextRequest) {
     if (category) {
       filters.push('category = :category');
       params.category = category;
+    }
+    if (productId) {
+      filters.push('product_id = :product_id');
+      params.product_id = productId;
     }
 
     const whereClause = filters.length > 0 ? `WHERE ${filters.join(' AND ')}` : '';

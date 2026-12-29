@@ -1,4 +1,5 @@
 import mysql from 'mysql2/promise';
+import { runPooledStatement, runPooledTransaction, runPooledTransactionWithRetry } from './dbConnectionSafety.mjs';
 
 export interface DbConfig {
   host: string;
@@ -65,66 +66,30 @@ function getPoolInternal(): mysql.Pool {
   return global.__sidrahMysqlPool;
 }
 
-function isConnectionError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const err = error as { code?: string };
-  return err.code === 'PROTOCOL_CONNECTION_LOST' || err.code === 'ECONNRESET' || err.code === 'ECONNREFUSED';
-}
-
 export async function execute<T = any>(sql: string, params: QueryParams = []): Promise<[T, mysql.FieldPacket[]]> {
-  try {
-    return (await getPoolInternal().execute(sql, params as any)) as [T, mysql.FieldPacket[]];
-  } catch (error) {
-    if (isConnectionError(error)) {
-      await reconnect();
-      return (await getPoolInternal().execute(sql, params as any)) as [T, mysql.FieldPacket[]];
-    }
-    throw error;
-  }
+  return runPooledStatement<T>(getPoolInternal(), 'execute', sql, params);
 }
 
 export async function query<T = any>(sql: string, params: QueryParams = []): Promise<[T, mysql.FieldPacket[]]> {
-  try {
-    return (await getPoolInternal().query(sql, params as any)) as [T, mysql.FieldPacket[]];
-  } catch (error) {
-    if (isConnectionError(error)) {
-      await reconnect();
-      return (await getPoolInternal().query(sql, params as any)) as [T, mysql.FieldPacket[]];
-    }
-    throw error;
-  }
+  return runPooledStatement<T>(getPoolInternal(), 'query', sql, params);
 }
 
 export async function transaction<T>(callback: (connection: mysql.PoolConnection) => Promise<T>): Promise<T> {
-  const connection = await getPoolInternal().getConnection();
-  try {
-    await connection.beginTransaction();
-    const result = await callback(connection);
-    await connection.commit();
-    return result;
-  } catch (error) {
-    try {
-      await connection.rollback();
-    } catch (rollbackError) {
-      console.error('Failed to rollback transaction', rollbackError);
-    }
-    throw error;
-  } finally {
-    connection.release();
-  }
+  return runPooledTransaction<T>(getPoolInternal(), callback);
+}
+
+/**
+ * Retries a complete, rolled-back transaction a bounded number of times for
+ * transient InnoDB lock conflicts. Callbacks must keep side effects in the
+ * database transaction and use the operation's existing idempotency guards.
+ */
+export async function transactionWithRetry<T>(
+  callback: (connection: mysql.PoolConnection) => Promise<T>,
+  maxAttempts = 3,
+): Promise<T> {
+  return runPooledTransactionWithRetry<T>(getPoolInternal(), callback, maxAttempts);
 }
 
 export function getPool(): mysql.Pool {
   return getPoolInternal();
-}
-
-async function reconnect(): Promise<void> {
-  const currentPool = getPool();
-  try {
-    await currentPool.end();
-  } catch {
-    // ignore cleanup errors
-  }
-  const newPool = createPool();
-  global.__sidrahMysqlPool = newPool;
 }

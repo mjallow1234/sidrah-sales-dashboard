@@ -85,9 +85,10 @@ test('Visit and Supply creation capture the locked product price and persist mat
 test('candidate keeps the release exclusions and report valuation protects saved snapshots', () => {
   const migrations = fs.readdirSync(new URL('../db/migrations/', import.meta.url));
   assert.ok(migrations.some((name) => name.startsWith('0053_')));
-  assert.ok(!migrations.some((name) => /^(0049|0050|0051|0052)_/.test(name)));
-  assert.doesNotMatch(read('src/services/visitService.ts'), /returnableItemsService/);
-  assert.doesNotMatch(read('src/services/supplyService.ts'), /returnableItemsService/);
+  assert.ok(migrations.some((name) => name.startsWith('0054_')));
+  assert.ok(migrations.some((name) => name.startsWith('0058_')));
+  assert.match(read('src/services/visitService.ts'), /returnableItemsService/);
+  assert.match(read('src/services/supplyService.ts'), /returnableItemsService/);
   assert.match(read('src/repositories/reports/FinancialReportsRepository.ts'), /visit_price_valuation_snapshots/);
   assert.match(read('src/repositories/reports/FinancialReportsRepository.ts'), /expected_cash/);
 });

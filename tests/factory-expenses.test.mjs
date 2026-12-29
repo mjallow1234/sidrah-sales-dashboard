@@ -70,3 +70,14 @@ test('factory expenses are restricted in navigation and authorization', () => {
   assert.match(auth, /href === '\/factory\/expenses'/);
   assert.match(nav, /href: '\/factory\/expenses'/);
 });
+
+test('voiding requires explicit confirmation, reason, and prevents duplicate submission', () => {
+  const ui = read('src/components/factory/factory-expenses.tsx');
+  assert.match(ui, /Void this expense\?/);
+  assert.match(ui, /cannot be treated as an active expense again/);
+  assert.match(ui, /Void Expense/);
+  assert.match(ui, /Cancel/);
+  assert.match(ui, /Reason for voiding/);
+  assert.match(ui, /disabled=\{saving \|\| !reason\.trim\(\)\}/);
+  assert.match(ui, /voiding\)/);
+});

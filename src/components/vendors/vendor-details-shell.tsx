@@ -3,14 +3,14 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useAuthQuery, useDeleteVendorMutation, useTransactionsByVendorQuery, useVendorBalanceQuery, useVendorInventoryQuery, useVendorQuery, useProductsQuery, useAdminActivityQuery } from '@/lib/hooks/queries';
+import { useAuthQuery, useDeleteVendorMutation, useTransactionsByVendorQuery, useVendorBalanceQuery, useVendorInventoryQuery, useVendorQuery, useProductsQuery, useAdminActivityQuery, useVendorProductFinancialsQuery, useStockRetrievalReversalPreviewQuery, useReverseStockRetrievalMutation, useCompensateStockRetrievalDispositionMutation } from '@/lib/hooks/queries';
 import { TransactionTable } from '@/components/vendors/transaction-table';
 import { MobileBottomNav } from '@/components/ui/mobile-bottom-nav';
 import { isAdminOrSupervisorRole, isAdminRole } from '@/lib/authorization';
 import { VendorLocationPanel } from '@/components/vendors/vendor-location-panel';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { getSafeReturnTo } from '@/lib/navigation/vendorNavigation';
-import { calculateVendorProductAccounts } from '@/lib/reporting/vendorProductBalances';
+import { calculateVendorProductAccounts, mergeCompleteTrackedProductAccounts, transactionSuppliedQuantity } from '@/lib/reporting/vendorProductBalances';
 import { cleanPhoneDisplay } from '@/lib/phoneNormalization';
 import { agentCanOperateVendor } from '@/services/vendorAccess';
 
@@ -18,15 +18,27 @@ interface VendorDetailsShellProps {
   vendorId: string;
 }
 
+function formatMoney(value: unknown): string {
+  const amount = Number(value ?? 0);
+  return Number.isFinite(amount) ? amount.toLocaleString(undefined, { maximumFractionDigits: 2 }) : 'Unavailable';
+}
+
 export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const searchParams = useSearchParams();
+  const pathname = usePathname();
   const router = useRouter();
   const returnTo = getSafeReturnTo(searchParams.get('returnTo'), '/vendors');
   const { data: session } = useAuthQuery();
   const canEditVendor = isAdminOrSupervisorRole(session?.role);
+  const canViewProductFinances = isAdminRole(session?.role);
   const canDeleteVendor = isAdminRole(session?.role);
   const deleteMutation = useDeleteVendorMutation();
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [reversalMovementId, setReversalMovementId] = useState<string | null>(null);
+  const [reversalReason, setReversalReason] = useState('');
+  const reversalPreview = useStockRetrievalReversalPreviewQuery(reversalMovementId);
+  const reversalMutation = useReverseStockRetrievalMutation();
+  const dispositionCompensationMutation = useCompensateStockRetrievalDispositionMutation();
   const {
     data: vendor,
     isLoading: vendorLoading,
@@ -55,6 +67,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     isLoading: productsLoading,
     isError: productsError,
   } = useProductsQuery();
+  const { data: productFinancials, isLoading: productFinancialsLoading, isError: productFinancialsError } = useVendorProductFinancialsQuery(vendorId, Boolean(session?.valid) && canViewProductFinances);
   const {
     data: stockMovements,
     isLoading: stockMovementsLoading,
@@ -66,10 +79,10 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const showStockMovementsError = canEditVendor && !stockMovementsLoading && !!stockMovementsError;
   const showEmptyStockMovements = canEditVendor && !stockMovementsLoading && !stockMovementsError && !hasStockMovements;
   const activeVisitSupplied = (transactions ?? []).reduce((total, transaction) => (
-    transaction.is_reversed ? total : total + (transaction.stock_added ?? 0)
+    transaction.is_reversed ? total : total + transactionSuppliedQuantity(transaction)
   ), 0);
   const reversedSupplied = (transactions ?? []).reduce((total, transaction) => (
-    transaction.is_reversed ? total + (transaction.stock_added ?? 0) : total
+    transaction.is_reversed ? total + transactionSuppliedQuantity(transaction) : total
   ), 0);
   const reversedCash = (transactions ?? []).reduce((total, transaction) => (
     transaction.is_reversed ? total + (transaction.cash_collected ?? 0) : total
@@ -77,6 +90,8 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const inventoryReceivedTotal = hasVendorInventory
     ? vendorInventory.reduce((sum, record) => sum + (record.total_stock_received ?? 0), 0)
     : 0;
+  const financeRows = productFinancials?.products ?? [];
+  const financeTotal = (field: string) => financeRows.reduce((sum: number, row: any) => sum + Number(row[field] ?? 0), 0);
   const roleIndependentTransferInQuantity = hasVendorInventory
     ? vendorInventory.reduce((sum, record) => sum + (record.transfer_in_quantity ?? 0), 0)
     : 0;
@@ -92,15 +107,25 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     : 0;
   const legacyOpeningQuantity = Math.max(inventoryReceivedTotal - activeVisitSupplied - roleIndependentTransferInQuantity, 0);
   const lastAddedStock = [...(transactions ?? [])]
-    .filter((transaction) => !transaction.is_reversed && transaction.stock_added > 0)
-    .sort((left, right) => (right.timestamp ? new Date(right.timestamp).getTime() : -Infinity) - (left.timestamp ? new Date(left.timestamp).getTime() : -Infinity))[0]?.stock_added ?? 0;
-  const isLoading = vendorLoading || vendorInventoryLoading || balanceLoading || transactionsLoading || (canEditVendor && stockMovementsLoading);
+    .filter((transaction) => !transaction.is_reversed && transactionSuppliedQuantity(transaction) > 0)
+    .sort((left, right) => (right.timestamp ? new Date(right.timestamp).getTime() : -Infinity) - (left.timestamp ? new Date(left.timestamp).getTime() : -Infinity))[0];
+  const latestActiveSuppliedQuantity = lastAddedStock ? transactionSuppliedQuantity(lastAddedStock) : 0;
+  const isLoading = vendorLoading || vendorInventoryLoading || balanceLoading || transactionsLoading || productFinancialsLoading || (canEditVendor && stockMovementsLoading);
   const isVendorError = vendorError || !vendor;
   const showInventoryError = !vendorInventoryLoading && !!vendorInventoryError;
   const showEmptyInventory = !vendorInventoryLoading && !vendorInventoryError && !hasVendorInventory;
-  const productAccounts = calculateVendorProductAccounts(transactions ?? [], vendorInventory ?? [], products ?? [])
-    .filter((account) => account.vendor_id === vendorId)
-    .map((account) => ({ ...account, chargeable_value: account.expected_cash, cash_received: account.cash_received, balance_remaining: account.balance_owed }));
+  const legacyProductAccounts = calculateVendorProductAccounts(transactions ?? [], vendorInventory ?? [], products ?? [])
+    .filter((account) => account.vendor_id === vendorId);
+  const productTrackingReconciles = Boolean(
+    productFinancials &&
+    productFinancials.products.length > 0 &&
+    Number(productFinancials.reconciliationDifference ?? NaN) === 0,
+  );
+  const productAccounts = mergeCompleteTrackedProductAccounts(
+    legacyProductAccounts,
+    productFinancials?.products ?? [],
+    productTrackingReconciles,
+  ).map((account) => ({ ...account, chargeable_value: account.expected_cash, balance_remaining: account.balance_owed }));
 
   function requestDelete() {
     if (!vendor || !window.confirm(`Permanently delete ${vendor.vendor_name} (${vendor.vendor_id})? This cannot be undone.`)) return;
@@ -150,14 +175,17 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
               <p className="mt-1 text-sm text-slate-600">Created By: {vendor.created_by_name || vendor.created_by || 'Not recorded'} · Created On: {vendor.date_created || 'Not recorded'}</p>
               {assignedToOtherAgent ? <p className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Read-only vendor: assigned to {vendor.sales_rep_name || vendor.sales_rep_id || 'another sales agent'}.</p> : null}
             </div>
-            {canEditVendor ? (
-              <Link
-                href={`/vendors/${vendor.vendor_id}/edit`}
-                className="inline-flex rounded-3xl border border-sidrah-300 px-4 py-2 text-sm font-semibold text-sidrah-700 hover:bg-sidrah-50"
-              >
-                Edit Vendor
-              </Link>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-2">
+              {canOperateVendor ? <Link href={`/visits?vendorId=${encodeURIComponent(vendor.vendor_id)}&returnTo=${encodeURIComponent(`${pathname}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`)}`} className="inline-flex rounded-3xl bg-sidrah-500 px-4 py-2 text-sm font-semibold text-white hover:bg-sidrah-600">Record Visit</Link> : null}
+              {canEditVendor ? (
+                <Link
+                  href={`/vendors/${vendor.vendor_id}/edit`}
+                  className="inline-flex rounded-3xl border border-sidrah-300 px-4 py-2 text-sm font-semibold text-sidrah-700 hover:bg-sidrah-50"
+                >
+                  Edit Vendor
+                </Link>
+              ) : null}
+            </div>
           </div>
 
           <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -188,7 +216,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             </div>
             <div className="rounded-3xl bg-slate-50 p-4">
               <p className="text-sm text-slate-500">Last added stock</p>
-              <p className="mt-2 text-2xl font-semibold text-slate-900">{lastAddedStock}</p>
+              <p className="mt-2 text-2xl font-semibold text-slate-900">{latestActiveSuppliedQuantity}</p>
               <p className="mt-1 text-xs text-slate-500">Latest active supplied quantity</p>
             </div>
           </div>
@@ -218,6 +246,59 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
         </section>
 
         <VendorLocationPanel vendorId={vendorId} canOperate={canOperateVendor} />
+
+        {canViewProductFinances ? <section className="rounded-3xl border border-sidrah-200 bg-white p-5 shadow-soft">
+          <div>
+            <p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Product finances</p>
+            <h2 className="mt-2 text-xl font-semibold text-slate-900">Tracked product obligations</h2>
+            <p className="mt-1 text-sm text-slate-600">Tracked figures are separate from the authoritative vendor balance.</p>
+          </div>
+          {productFinancialsError ? <p className="mt-4 rounded-2xl bg-rose-50 p-3 text-sm text-rose-700">Tracked product finances are unavailable. Existing vendor balances remain unchanged.</p> : null}
+          {productFinancials ? (
+            <>
+              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Historical supplied value</p><p className="mt-1 font-semibold">GMD {formatMoney(financeTotal('historical_supplied_value'))}</p></div>
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Net chargeable value</p><p className="mt-1 font-semibold">GMD {formatMoney(financeTotal('net_chargeable_value'))}</p></div>
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Total payments received</p><p className="mt-1 font-semibold">GMD {formatMoney(productFinancials.totalPaymentsReceived)}</p></div>
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Product-allocated payments</p><p className="mt-1 font-semibold">GMD {formatMoney(financeTotal('allocated_payments'))}</p></div>
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Accounted product payments</p><p className="mt-1 font-semibold">GMD {formatMoney(financeTotal('accounted_recovered_value'))}</p></div>
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Accounted vendor credit</p><p className="mt-1 font-semibold">GMD {formatMoney(productFinancials.accountedCredit)}</p></div>
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Total accounted payments</p><p className="mt-1 font-semibold">GMD {formatMoney(productFinancials.totalAccounted)}</p></div>
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Awaiting accountability</p><p className="mt-1 font-semibold">GMD {formatMoney(productFinancials.awaitingAccountability)}</p></div>
+                {financeTotal('retrieved_quantity') > 0 || financeTotal('transferred_in_quantity') > 0 || financeTotal('transferred_out_quantity') > 0 ? <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Stock movements</p><p className="mt-1 font-semibold">{financeTotal('retrieved_quantity') + financeTotal('transferred_in_quantity') + financeTotal('transferred_out_quantity')} units</p></div> : null}
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Tracked outstanding</p><p className="mt-1 font-semibold">GMD {formatMoney(productFinancials.trackedNetBalance)}</p></div>
+                <div className="rounded-2xl bg-slate-50 p-3"><p className="text-xs text-slate-500">Unallocated credit</p><p className="mt-1 font-semibold">GMD {formatMoney(productFinancials.unappliedAmount)}</p></div>
+              </div>
+              <div className="mt-4 space-y-3">
+                {productFinancials.products.map((row) => (
+                  <details key={row.product_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <summary className="cursor-pointer list-none text-base font-semibold text-slate-900">{row.product_name ?? row.product_id}</summary>
+                    <dl className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+                      <div><dt className="text-slate-500">Historical chargeable quantity</dt><dd className="font-semibold">{row.historical_chargeable_quantity ?? row.chargeable_quantity}</dd></div>
+                      <div><dt className="text-slate-500">Historical free quantity</dt><dd className="font-semibold">{row.historical_free_quantity ?? row.free_quantity}</dd></div>
+                      <div><dt className="text-slate-500">Historical supplied value</dt><dd className="font-semibold">GMD {formatMoney(row.historical_supplied_value ?? row.supplied_value)}</dd></div>
+                      <div><dt className="text-slate-500">Retrieved</dt><dd className="font-semibold">{row.retrieved_quantity ?? 0} units · GMD {formatMoney(row.retrieved_value)}</dd></div>
+                      <div><dt className="text-slate-500">Transferred in</dt><dd className="font-semibold">{row.transferred_in_quantity ?? 0} units · GMD {formatMoney(row.transferred_in_value)}</dd></div>
+                      <div><dt className="text-slate-500">Transferred out</dt><dd className="font-semibold">{row.transferred_out_quantity ?? 0} units · GMD {formatMoney(row.transferred_out_value)}</dd></div>
+                      <div><dt className="text-slate-500">Net chargeable quantity</dt><dd className="font-semibold">{row.net_chargeable_quantity ?? row.chargeable_quantity}</dd></div>
+                      <div><dt className="text-slate-500">Net chargeable value</dt><dd className="font-semibold">GMD {formatMoney(row.net_chargeable_value ?? row.supplied_value)}</dd></div>
+                      <div><dt className="text-slate-500">Net free quantity</dt><dd className="font-semibold">{Number(row.net_free_quantity ?? row.free_quantity ?? 0).toLocaleString()}</dd></div>
+                      <div><dt className="text-slate-500">Recovered</dt><dd className="font-semibold">GMD {formatMoney(row.allocated_payments)}</dd></div>
+                      <div><dt className="text-slate-500">Outstanding</dt><dd className="font-semibold">GMD {formatMoney(row.outstanding_value)}</dd></div>
+                      <div><dt className="text-slate-500">Fully paid units</dt><dd className="font-semibold">{row.fully_paid_units}</dd></div>
+                      <div><dt className="text-slate-500">Partially paid units</dt><dd className="font-semibold">{row.partially_paid_units}</dd></div>
+                      <div><dt className="text-slate-500">Accounted payment value</dt><dd className="font-semibold">GMD {formatMoney(row.accounted_recovered_value)}</dd></div>
+                      <div><dt className="text-slate-500">Awaiting accountability</dt><dd className="font-semibold">GMD {formatMoney(row.recovered_awaiting_accountability)}</dd></div>
+                      <div><dt className="text-slate-500">Fully accounted units</dt><dd className="font-semibold">{row.fully_accounted_units}</dd></div>
+                      <div><dt className="text-slate-500">Partially accounted units</dt><dd className="font-semibold">{row.partially_accounted_units}</dd></div>
+                    </dl>
+                  </details>
+                ))}
+              </div>
+              {canEditVendor ? <p className="mt-4 text-xs text-slate-500">Administrative payment corrections and accountability transfers are available through the restricted Product Financials actions.</p> : null}
+            </>
+          ) : null}
+        </section> : null}
 
         <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-soft">
           <div className="flex items-center justify-between gap-4">
@@ -292,8 +373,11 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             {hasStockMovements ? (
               <div className="mt-6 space-y-3">
                 {stockMovements!.map((movement) => {
+                      const isStockReversed = Boolean(movement.stock_reversal_id);
                       const typeLabel =
-                        movement.action_type === 'transfer'
+                        isStockReversed
+                          ? 'Reversed'
+                          : movement.action_type === 'transfer'
                           ? 'Transferred'
                           : movement.action_type === 'reversal'
                             ? 'Reversed'
@@ -316,6 +400,8 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
                               ) : (
                                 'Transfer destination/source not recorded'
                               )
+                            ) : isStockReversed ? (
+                              movement.stock_reversal_reason ? `Reversed: ${movement.stock_reversal_reason}` : 'Reversed — original retrieval compensated'
                             ) : movement.action_type === 'reversal' ? (
                               movement.reversal_reason ? `Reversed: ${movement.reversal_reason}` : 'Reversed — original supply undone'
                             ) : (
@@ -323,6 +409,12 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
                             )}
                           </p>
                           <p className="mt-2 text-xs text-slate-500">Recorded by {movement.admin_name || 'Actor unavailable — historical record'}</p>
+                          {movement.action_type === 'retrieval' ? (
+                            <div className="mt-3 flex flex-wrap gap-2">
+                              <button type="button" onClick={() => { setReversalMovementId(movement.admin_stock_movement_id ?? null); setReversalReason(''); }} className="rounded-xl border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-700">View details</button>
+                              {canDeleteVendor && !movement.stock_reversal_id ? <button type="button" onClick={() => { setReversalMovementId(movement.admin_stock_movement_id ?? null); setReversalReason(''); }} className="rounded-xl bg-rose-600 px-3 py-2 text-sm font-semibold text-white">Reverse retrieval</button> : null}
+                            </div>
+                          ) : null}
                         </article>
                       );
                     })}
@@ -359,6 +451,24 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
           </section>
         ) : null}
       </div>
+      {reversalMovementId ? (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/40 p-3 sm:items-center">
+          <div role="dialog" aria-modal="true" className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-3xl bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-4"><div><p className="text-sm uppercase tracking-[0.18em] text-sidrah-500">Stock retrieval</p><h2 className="mt-1 text-xl font-semibold">Details and reversal</h2></div><button type="button" onClick={() => setReversalMovementId(null)} className="rounded-xl border px-3 py-2 text-sm">Close</button></div>
+            {reversalPreview.isLoading ? <p className="mt-5 text-sm text-slate-600">Loading retrieval details…</p> : null}
+            {reversalPreview.isError ? <p className="mt-5 rounded-2xl bg-rose-50 p-4 text-sm text-rose-700">Unable to load reversal details.</p> : null}
+            {reversalPreview.data ? <div className="mt-5 space-y-4 text-sm">
+              <div className="grid gap-3 sm:grid-cols-2"><div><span className="text-slate-500">Vendor</span><p className="font-semibold">{reversalPreview.data.vendor_name} ({reversalPreview.data.vendor_id})</p></div><div><span className="text-slate-500">Product</span><p className="font-semibold">{reversalPreview.data.product_name}</p></div><div><span className="text-slate-500">Retrieved</span><p>{reversalPreview.data.quantity} units · GMD {reversalPreview.data.total_value}</p></div><div><span className="text-slate-500">Original valuation</span><p>GMD {reversalPreview.data.unit_value} per unit</p></div></div>
+              {!reversalPreview.data.already_reversed ? <div className="rounded-2xl bg-slate-50 p-4"><p className="font-semibold">If reversed</p><p className="mt-1">Vendor balance: GMD {reversalPreview.data.current_balance} → GMD {reversalPreview.data.expected_balance}</p><p>Company stock: {reversalPreview.data.current_company_stock} → {reversalPreview.data.expected_company_stock}</p><p>Vendor stock: {reversalPreview.data.current_vendor_stock} → {reversalPreview.data.expected_vendor_stock}</p><p className="mt-2 text-xs text-slate-600">Payment allocations and accountability evidence are compensated atomically when a disposition exists; no new payment or handover is created.</p></div> : <div className="rounded-2xl bg-slate-100 p-4"><p className="font-semibold">No further stock reversal</p><p className="mt-1">This retrieval is already reversed. Company stock and vendor stock will not be moved again.</p></div>}
+              {!reversalPreview.data.already_reversed && reversalPreview.data.disposition?.pending_count > 0 ? <div className="rounded-2xl border border-slate-200 bg-white p-4"><p className="font-semibold text-slate-900">Payment disposition restored with this reversal</p><p className="mt-1 text-slate-700">GMD {reversalPreview.data.disposition.disposition_amount} of linked payment allocation changes will be restored atomically when you confirm.</p><p className="mt-1 text-xs text-slate-600">This removes any retained vendor credit and restores the original product allocation and accountability coverage. No separate correction is required.</p></div> : null}
+              {reversalPreview.data.already_reversed && reversalPreview.data.disposition?.pending_count > 0 ? <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4"><p className="font-semibold text-amber-900">Payment disposition correction preview</p><p className="mt-1 text-amber-900">GMD {reversalPreview.data.disposition.disposition_amount} of linked payment allocation changes require append-only compensation.</p><p className="mt-1 text-xs text-amber-800">This restores the original obligation allocation and accountability coverage without changing the original retrieval, payment, handover, or audit records.</p>{reversalPreview.data.disposition.dependent_count > 0 ? <p className="mt-2 font-medium text-amber-900">Blocked: later dependent payment or obligation activity was found.</p> : <><p className="mt-2 font-medium text-amber-900">Ready for separate administrator approval.</p><button type="button" disabled={dispositionCompensationMutation.isPending} onClick={() => dispositionCompensationMutation.mutate({ movement_id: reversalPreview.data!.movement_id, reason: 'Restore original payment allocation and accountability coverage following the reversal of Test 7C.1.' }, { onSuccess: () => { void reversalPreview.refetch(); } })} className="mt-3 rounded-2xl bg-amber-700 px-4 py-3 font-semibold text-white disabled:opacity-50">{dispositionCompensationMutation.isPending ? 'Applying correction…' : 'Apply approved disposition correction'}</button>{dispositionCompensationMutation.error ? <p className="mt-2 text-sm text-rose-700">{dispositionCompensationMutation.error.message}</p> : null}</>}</div> : null}
+              {reversalPreview.data.dependent_movement_count > 0 ? <p className="rounded-2xl bg-amber-50 p-4 text-amber-800">This retrieval has later stock movements and cannot be reversed safely.</p> : null}
+              {reversalPreview.data.already_reversed ? <p className="rounded-2xl bg-slate-100 p-4 text-slate-700">Already reversed{reversalPreview.data.reversal_reason ? `: ${reversalPreview.data.reversal_reason}` : '.'}</p> : null}
+              {canDeleteVendor && reversalPreview.data.safe_to_reverse ? <div><label className="block font-medium">Reason for reversal<textarea value={reversalReason} onChange={(event) => setReversalReason(event.target.value)} rows={3} className="mt-1 w-full rounded-xl border p-3" placeholder="Explain why this retrieval is being reversed." /></label><button type="button" disabled={!reversalReason.trim() || reversalMutation.isPending} onClick={() => reversalMutation.mutate({ movement_id: reversalPreview.data!.movement_id, reason: reversalReason.trim() }, { onSuccess: () => { setReversalMovementId(null); } })} className="mt-3 rounded-2xl bg-rose-600 px-4 py-3 font-semibold text-white disabled:opacity-50">{reversalMutation.isPending ? 'Saving…' : 'Confirm reversal'}</button>{reversalMutation.error ? <p className="mt-2 text-sm text-rose-700">{reversalMutation.error.message}</p> : null}</div> : null}
+            </div> : null}
+          </div>
+        </div>
+      ) : null}
       <MobileBottomNav />
     </main>
   );

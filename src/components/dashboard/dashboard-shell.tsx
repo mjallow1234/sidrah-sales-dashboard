@@ -4,7 +4,7 @@ import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { StatsCard } from '@/components/dashboard/stats-card';
 import { TotalBucketsOutThereModal } from '@/components/dashboard/total-buckets-out-there-modal';
 import { VendorsOwingModal } from '@/components/dashboard/vendors-owing-modal';
-import { useStatsQuery, useVendorActivityQuery, useVendorsOwingQuery } from '@/lib/hooks/queries';
+import { usePaginatedVendorsQuery, useStatsQuery, useVendorsOwingQuery } from '@/lib/hooks/queries';
 import { useDashboardFilters } from '@/components/dashboard/dashboard-filters-provider';
 import { DashboardFilters } from '@/components/dashboard/dashboard-filters';
 import { DashboardFiltersSummary } from '@/components/dashboard/dashboard-filters-summary';
@@ -84,7 +84,7 @@ export function DashboardShell({ initialRole }: { initialRole?: string }) {
   }, [router, searchParams]);
 
   const { data: vendorsOwing, isLoading: vendorsOwingLoading } = useVendorsOwingQuery();
-  const { data: dormantVendors } = useVendorActivityQuery({ mode: 'overall', thresholdDays: 14, classification: 'dormant', productScope: 'vendor', balanceState: 'all', includeFreeStock: false, includeIncomingTransfers: false, sortBy: 'vendor_name', sortDirection: 'asc', page: 1, pageSize: 1 }, isAgent);
+  const { data: dormantVendors } = usePaginatedVendorsQuery({ status: 'dormant' }, 1, 1, isAgent);
 
   if (isManagement) {
     return <AdminControlCenter />;
@@ -155,7 +155,7 @@ export function DashboardShell({ initialRole }: { initialRole?: string }) {
         },
         {
           label: 'Dormant vendors',
-          value: isLoading ? '...' : dormantVendors?.totalCount ?? 0,
+          value: isLoading ? '...' : dormantVendors?.data.totalCount ?? 0,
           description: 'No qualifying payment visit in the last 14 days.',
           action: () => { setIsDormantOpen(true); updateAgentDetail('dormant'); },
           isClickable: true,

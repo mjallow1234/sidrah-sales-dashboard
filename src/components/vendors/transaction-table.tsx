@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Transaction } from '@/lib/types';
 import { useReverseVisitMutation } from '@/lib/hooks/queries';
+import { transactionSuppliedQuantity } from '@/lib/reporting/vendorProductBalances';
 
 interface TransactionTableProps {
   transactions: Transaction[];
@@ -95,11 +96,24 @@ export function TransactionTable({ transactions, salesRepNames, actorNames, enab
                 <div className="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-5">
                   <div><p className="text-xs uppercase tracking-wide text-slate-500">Visit Date</p><p className="mt-1 font-medium text-slate-800">{formatVisitDate(transaction.date)}</p></div>
                   {transaction.cash_collected > 0 ? <div><p className="text-xs uppercase tracking-wide text-slate-500">Collection Date</p><p className="mt-1 font-medium text-slate-800">{formatVisitDate(transaction.effective_cash_collection_date ?? transaction.cash_collection_date ?? undefined)}{transaction.cash_collection_date_is_fallback ? ' (recorded date)' : ''}</p></div> : null}
-                  <div><p className="text-xs uppercase tracking-wide text-slate-500">Supplied</p><p className="mt-1 font-medium text-slate-800">{transaction.stock_added}</p></div>
+                  <div><p className="text-xs uppercase tracking-wide text-slate-500">Supplied</p><p className="mt-1 font-medium text-slate-800">{transactionSuppliedQuantity(transaction)}</p></div>
                   <div><p className="text-xs uppercase tracking-wide text-slate-500">Cash</p><p className="mt-1 font-medium text-slate-800">{formatCurrency(transaction.cash_collected)}</p></div>
                   <div><p className="text-xs uppercase tracking-wide text-slate-500">Recorded By</p><p className="mt-1 truncate font-medium text-slate-800">{actor}</p></div>
                   {Boolean(transaction.sales_rep_name?.trim()) && !samePerson(transaction.actor, transaction.sales_rep_name) ? <div><p className="text-xs uppercase tracking-wide text-slate-500">Sales Representative</p><p className="mt-1 truncate font-medium text-slate-800">{salesRepresentative}</p></div> : null}
                 </div>
+                {transaction.restock_lines && (transaction.restock_lines.length > 1 || transaction.restock_lines.some((line) => line.free_quantity > 0)) ? (
+                  <div className="mt-4 rounded-2xl border border-sidrah-100 bg-sidrah-50/50 p-3">
+                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Products supplied in this visit</p>
+                    <div className="mt-2 space-y-2">
+                      {transaction.restock_lines.map((line) => (
+                        <div key={`${line.product_id}-${line.quantity}-${line.chargeable_value}`} className="flex flex-wrap justify-between gap-2 text-sm text-slate-700">
+                          <span className="font-medium">{line.product_name || line.product_id} · {line.quantity} units{line.free_quantity > 0 ? ` · ${line.free_quantity} free` : ''}</span>
+                          <span>GMD {Number(line.chargeable_value).toLocaleString()} chargeable</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
                 <div className="mt-4"><span className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${reversed ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>{reversed ? 'Reversed' : 'Active'}</span></div>
               </button>
             </article>
@@ -124,7 +138,15 @@ export function TransactionTable({ transactions, salesRepNames, actorNames, enab
               <Detail label="Recorded By" value={selectedTransaction.actor || 'Actor unavailable — historical record'} />
               {Boolean(selectedTransaction.sales_rep_name?.trim()) && !samePerson(selectedTransaction.actor, selectedTransaction.sales_rep_name) ? <Detail label="Sales Representative" value={selectedTransaction.sales_rep_name || 'Sales representative unavailable — historical record'} /> : null}
               <Detail label="Product" value={selectedTransaction.product_name || 'Product unavailable — historical record'} />
-              <Detail label="Quantity supplied" value={String(selectedTransaction.stock_added)} />
+              <Detail label="Quantity supplied" value={String(transactionSuppliedQuantity(selectedTransaction))} />
+              {selectedTransaction.restock_lines && (selectedTransaction.restock_lines.length > 1 || selectedTransaction.restock_lines.some((line) => line.free_quantity > 0)) ? (
+                <div className="sm:col-span-2 rounded-2xl border border-sidrah-100 bg-sidrah-50/50 p-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Products supplied in this visit</p>
+                  <div className="mt-2 space-y-2 text-sm text-slate-700">
+                    {selectedTransaction.restock_lines.map((line) => <p key={`${line.product_id}-${line.quantity}-${line.chargeable_value}`}>{line.product_name || line.product_id} · {line.quantity} units · GMD {Number(line.chargeable_value).toLocaleString()} chargeable</p>)}
+                  </div>
+                </div>
+              ) : null}
               <Detail label="Cash collected" value={formatCurrency(selectedTransaction.cash_collected)} />
               <Detail label="Closing stock" value={String(selectedTransaction.closing_stock)} />
               <Detail label="Notes" value={selectedTransaction.notes || '-'} />

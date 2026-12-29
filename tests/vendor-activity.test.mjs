@@ -22,7 +22,7 @@ test('retrievals and outgoing transfers do not reset activity, while optional in
 test('shared activity API is permission protected and preferences have a dedicated migration', () => {
   const route = read('src/app/api/vendor-activity/route.ts');
   const preferences = read('src/app/api/vendor-activity/preferences/route.ts');
-  const migration = read('db/migrations/0054_user_vendor_activity_preferences.sql');
+  const migration = read('db/migrations/0058_user_vendor_activity_preferences.sql');
   assert.match(route, /requirePermission\(request, 'vendors\.view'\)/);
   assert.match(preferences, /requirePermission\(request, 'vendors\.view'\)/);
   assert.match(migration, /user_vendor_activity_preferences/);
@@ -30,9 +30,7 @@ test('shared activity API is permission protected and preferences have a dedicat
 });
 
 test('dashboard, agent dashboard and dedicated page use shared activity reporting', () => {
-  assert.match(read('src/components/dashboard/admin-control-center.tsx'), /useVendorActivityQuery/);
-  assert.match(read('src/components/dashboard/dashboard-shell.tsx'), /useVendorActivityQuery/);
+  assert.match(read('src/components/dashboard/dormant-vendors-modal.tsx'), /useVendorActivityQuery/);
+  assert.match(read('src/components/dashboard/dashboard-shell.tsx'), /DormantVendorsModal/);
   assert.match(read('src/app/vendor-activity/page.tsx'), /VendorActivityResults/);
 });
-
-

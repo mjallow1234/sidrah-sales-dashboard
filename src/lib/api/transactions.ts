@@ -24,6 +24,9 @@ function mapVisitLogToTransaction(log: any): Transaction {
     updated_by_identity_key: log.updated_by_identity_key,
     opening_stock: Number(log.opening_stock) || 0,
     stock_added: Number(log.stock_added) || 0,
+    restock_lines: Array.isArray(log.restock_lines) ? log.restock_lines : [],
+    payment_allocations: Array.isArray(log.payment_allocations) ? log.payment_allocations : [],
+    payment_source_recorded: Boolean(log.payment_source_recorded),
     unit_price: Number(log.unit_price) || 0,
     cash_collected: Number(log.cash_collected) || 0,
     cash_collected_exact: log.cash_collected_exact == null ? '0.00' : String(log.cash_collected_exact),
@@ -104,12 +107,26 @@ export async function getTransactionsByVendor(vendorId: string): Promise<Transac
   return getTransactions({ vendorId });
 }
 
+export async function getVisitPaymentContext(vendorId: string) {
+  const result = await fetchJson(`/api/visit/payment-context?vendorId=${encodeURIComponent(vendorId)}`);
+  return result.data as {
+    products: Array<{ product_id: string; product_name: string; outstanding_value: string; allocated_payments: string }>;
+    unapplied_amount: string;
+    authoritative_balance: string | null;
+    historical_debt_outstanding: string;
+    reconciliation_difference: string | null;
+    accountable_agent: { user_id: string; name: string } | null;
+    cash_collectors: Array<{ user_id: string; name: string; role: string }>;
+  };
+}
+
 export async function createVisit(payload: {
   vendor_id: string;
   product_id: string;
   sales_rep_id?: string | null;
   stock_added: number;
   cash_collected: number;
+  cash_collector_user_id?: string | null;
   cash_collection_date?: string | null;
   unit_price: number;
   payment_method: string;
@@ -118,6 +135,8 @@ export async function createVisit(payload: {
   latitude?: number;
   longitude?: number;
   notes?: string;
+  payment_allocations?: Array<{ product_id: string; amount: number }>;
+  restock_products?: Array<{ product_id: string; quantity: number; free_quantity?: number; free_reason?: string }>;
 }) {
   const result = await fetchJson('/api/visit', {
     method: 'POST',
@@ -130,6 +149,7 @@ export async function createVisit(payload: {
 export async function createSupply(payload: {
   vendor_id: string;
   product_id: string;
+  sales_rep_id?: string;
   quantity: number;
   date: string;
   notes?: string;

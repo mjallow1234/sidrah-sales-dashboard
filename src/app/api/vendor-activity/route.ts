@@ -11,5 +11,3 @@ export async function GET(request: NextRequest) {
     return Response.json({ status: 'success', data: await getVendorActivityReport(normalizeVendorActivityFilters(params), session, page, pageSize) });
   } catch (error: any) { return Response.json({ status: 'error', message: error?.message ?? String(error) }, { status: 400 }); }
 }
-
-

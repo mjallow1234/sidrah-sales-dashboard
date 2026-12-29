@@ -19,7 +19,7 @@ test('visit selection requests active vendors and the service rejects inactive v
   const shell = read('src/components/visits/visit-shell.tsx');
   const service = read('src/services/visitService.ts');
   assert.match(shell, /useVendorsQuery\(\{ status: 'active' \}\)/);
-  assert.match(service, /SELECT status FROM vendors WHERE vendor_id = \? FOR UPDATE/);
+  assert.match(service, /SELECT status, sales_rep_id FROM vendors WHERE vendor_id = \? FOR UPDATE/);
   assert.match(service, /Inactive vendors cannot receive new visits/);
   assert.match(service, /stage: 'inactive_vendor'/);
 });

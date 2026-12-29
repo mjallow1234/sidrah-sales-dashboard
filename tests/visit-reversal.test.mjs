@@ -84,7 +84,7 @@ test('administrative reversal and human-readable vendor/product labels use exist
   const clientApi = read('src/lib/api/transactions.ts');
   const hooks = read('src/lib/hooks/queries.ts');
   const table = read('src/components/vendors/transaction-table.tsx');
-  const page = read('src/app/transactions/page.tsx');
+  const historyDashboard = read('src/components/transactions/transaction-history-dashboard.tsx');
   const vendorShell = read('src/components/vendors/vendor-details-shell.tsx');
   assert.match(route, /vendor_info\.vendor_name/);
   assert.match(route, /product_info\.product_name/);
@@ -96,7 +96,7 @@ test('administrative reversal and human-readable vendor/product labels use exist
   assert.match(table, /return canAdministrativeReversal \|\| canAgentReverse\(transaction\)/);
   assert.match(table, /transaction\.vendor_name/);
   assert.match(table, /transaction\.product_name/);
-  assert.match(page, /canAdministrativeReversal=\{isAdminOrSupervisorRole\(authData\?\.role\)\}/);
+  assert.match(historyDashboard, /canAdministrativeReversal=\{isAdminOrSupervisorRole\(role\)\}/);
   assert.match(vendorShell, /canAdministrativeReversal=\{canEditVendor\}/);
 });
 
@@ -133,26 +133,24 @@ test('transaction UI keeps resolved sales representative separate from the actor
   assert.match(route, /sales_rep_name/);
   assert.match(queries, /vendor_name: log\.vendor_name/);
   assert.match(queries, /product_name: log\.product_name/);
-  assert.match(table, /transaction\.sales_rep_name \|\| 'Actor unavailable — historical record'/);
-  assert.match(table, /selectedTransaction\.sales_rep_name \|\| 'Actor unavailable — historical record'/);
+  assert.match(table, /transaction\.sales_rep_name \|\| 'Sales representative unavailable — historical record'/);
+  assert.match(table, /selectedTransaction\.sales_rep_name \|\| 'Sales representative unavailable — historical record'/);
   assert.doesNotMatch(table, /<Detail label="Sales representative"/);
   assert.doesNotMatch(table, /Unknown actor|Unknown person/);
 });
 
 test('vendor inventory cash is calculated per product from active visits', () => {
   const shell = read('src/components/vendors/vendor-details-shell.tsx');
-  assert.match(shell, /const productCashReceived = \(transactions \?\? \[\]\)\.reduce/);
-  assert.match(shell, /if \(transaction\.is_reversed \|\| !transaction\.product_id\)/);
-  assert.match(shell, /totals\[transaction\.product_id\] = .*transaction\.cash_collected/);
-  assert.match(shell, /Product cash received/);
-  assert.match(shell, /productCashReceived\[record\.product_id\]/);
+  assert.match(shell, /calculateVendorProductAccounts\(transactions \?\? \[\], vendorInventory \?\? \[\], products \?\? \[\]\)/);
+  assert.match(shell, /mergeCompleteTrackedProductAccounts/);
+  assert.match(shell, /productAccounts/);
   assert.doesNotMatch(shell, /<td[^>]*>\{vendorBalance\?\.cash_collected/);
 });
 
 test('vendor detail explains that reversed supplied quantities are excluded from active totals', () => {
   const shell = read('src/components/vendors/vendor-details-shell.tsx');
   assert.match(shell, /const reversedSupplied = \(transactions \?\? \[\]\)\.reduce/);
-  assert.match(shell, /transaction\.is_reversed \? total \+ \(transaction\.stock_added \?\? 0\)/);
+  assert.match(shell, /transaction\.is_reversed \? total \+ transactionSuppliedQuantity\(transaction\)/);
   assert.match(shell, /const activeVisitSupplied/);
   assert.match(shell, /roleIndependentTransferInQuantity/);
   assert.match(shell, /const legacyOpeningQuantity/);

@@ -46,5 +46,3 @@ export async function saveVendorActivityPreferences(userId: string, input: Parti
 }
 
 export { thresholds };
-
-

@@ -22,5 +22,3 @@ export async function saveVendorActivityPreferences(input: Partial<VendorActivit
   const response = await fetch('/api/vendor-activity/preferences', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) }); const json = await response.json();
   if (!response.ok) throw new Error(json?.message || 'Unable to save vendor activity preferences.'); return json.data;
 }
-
-

@@ -1,4 +1,5 @@
 import type { AgentAccountabilityDetail, AgentAccountabilityTransfer, DeliveryActivity, DeliveryItem, DeliveryPreparationSummary, DeliveryPriority, DeliveryRecord } from '@/lib/types';
+import { createApiRequestError } from '@/lib/apiErrorHandling.mjs';
 
 async function fetchJson<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(path, options);
@@ -12,7 +13,7 @@ async function fetchJson<T>(path: string, options: RequestInit = {}): Promise<T>
   }
 
   if (!response.ok) {
-    throw new Error(json?.message || `Request failed: ${response.status}`);
+    throw createApiRequestError(response.status, json, `Request failed: ${response.status}`);
   }
 
   return json as T;

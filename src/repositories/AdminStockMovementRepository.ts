@@ -69,4 +69,25 @@ export class AdminStockMovementRepository extends BaseRepository {
 
     return this.findByOperationId(payload.operation_id) as Promise<AdminStockMovementRecord>;
   }
+
+  public async updateValuation(
+    movementId: string,
+    unitValue: number,
+    totalValue: number,
+  ): Promise<AdminStockMovementRecord> {
+    await this.execute(
+      `UPDATE admin_stock_movements
+       SET unit_value = ?, total_value = ?
+       WHERE admin_stock_movement_id = ?`,
+      [unitValue, totalValue, movementId],
+    );
+    const [rows] = await this.execute<AdminStockMovementRecord[]>(
+      'SELECT * FROM admin_stock_movements WHERE admin_stock_movement_id = ? LIMIT 1',
+      [movementId],
+    );
+    if (rows.length === 0) {
+      throw new NotFoundError('AdminStockMovement', movementId);
+    }
+    return rows[0];
+  }
 }

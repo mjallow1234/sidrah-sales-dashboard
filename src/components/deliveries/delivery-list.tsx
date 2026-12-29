@@ -7,6 +7,7 @@ import { useAuthQuery, useDeliveriesQuery, useDeliveryPreparationSummaryQuery } 
 import { useDeliveryPaymentSummaryQuery } from '@/lib/hooks/deliveryPaymentQueries';
 import { useDeliveryTrackingQuery } from '@/lib/hooks/deliveryTrackingQueries';
 import type { DeliveryRecord } from '@/lib/types';
+import { formatDeliveryPaymentAmount } from '@/lib/deliveryPaymentInput.mjs';
 import { DeliveryCard } from './delivery-card';
 import { DeliveryTrackingMap } from './delivery-tracking-map';
 import { RecommendedNextDelivery } from './recommended-next-delivery';
@@ -160,7 +161,7 @@ export function DeliveryList() {
                 <div className="rounded-2xl bg-white p-4"><p className="text-sm text-slate-600">Outstanding requests</p><p className="mt-1 text-3xl font-semibold text-sidrah-700">{preparationSummary.data.request_count}</p></div>
                 <button type="button" className="rounded-2xl bg-white p-4 text-left transition hover:border-sidrah-200 hover:shadow-sm" onClick={() => setShowPaymentBreakdown((value) => !value)} aria-expanded={showPaymentBreakdown}>
                   <p className="text-sm text-slate-600">Total Amount Received</p>
-                  <p className="mt-1 text-3xl font-semibold text-sidrah-700">{paymentSummary.isError ? 'Unavailable' : paymentSummary.isLoading ? '…' : `D${Number(paymentSummary.data?.total_amount ?? 0).toLocaleString()}`}</p>
+                  <p className="mt-1 text-3xl font-semibold text-sidrah-700">{paymentSummary.isError ? 'Unavailable' : paymentSummary.isLoading ? '…' : `D${formatDeliveryPaymentAmount(paymentSummary.data?.total_amount ?? '0.00') ?? '0.00'}`}</p>
                   <p className="mt-1 text-xs text-slate-500">Click to view payment breakdown</p>
                 </button>
               </div>
@@ -191,7 +192,7 @@ export function DeliveryList() {
             </div>
             <div className="mt-5 rounded-2xl bg-sidrah-50 p-4">
               <p className="text-sm text-slate-600">Total Amount Received</p>
-              <p className="mt-1 text-2xl font-semibold text-sidrah-700">{paymentSummary.isLoading ? '…' : paymentSummary.isError ? 'Unavailable' : `D${Number(paymentSummary.data?.total_amount ?? 0).toLocaleString()}`}</p>
+              <p className="mt-1 text-2xl font-semibold text-sidrah-700">{paymentSummary.isLoading ? '…' : paymentSummary.isError ? 'Unavailable' : `D${formatDeliveryPaymentAmount(paymentSummary.data?.total_amount ?? '0.00') ?? '0.00'}`}</p>
             </div>
             <div className="mt-5 space-y-3">
               {paymentSummary.isLoading ? <p className="text-sm text-slate-600">Loading payment breakdown…</p> : null}
@@ -203,7 +204,7 @@ export function DeliveryList() {
                   <span className="text-slate-600"><span className="text-xs text-slate-500">Location:</span> {payment.delivery_address}</span>
                   <span className="text-slate-600"><span className="text-xs text-slate-500">Delivery guy:</span> {payment.claimed_by_name || 'Unassigned'}</span>
                   <span className="text-slate-600"><span className="text-xs text-slate-500">Method:</span> {payment.payment_method}</span>
-                  <span className="font-semibold text-slate-900">D{payment.amount.toLocaleString()} · {new Date(payment.recorded_at).toLocaleString()}</span>
+                  <span className="font-semibold text-slate-900">D{formatDeliveryPaymentAmount(payment.amount) ?? payment.amount} · {new Date(payment.recorded_at).toLocaleString()}</span>
                 </div>
               )) : null}
             </div>

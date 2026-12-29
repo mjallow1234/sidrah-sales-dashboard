@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { forbiddenResponse, getVerifiedSession, unauthorizedResponse } from '@/lib/session';
-import { isAdminOrSupervisorRole } from '@/lib/authorization';
+import { isAdminOrSupervisorRole, isForemanRole } from '@/lib/authorization';
 import { query as dbQuery } from '@/lib/db';
 import { updateProduct } from '@/services/productService';
 import type { Product } from '@/lib/types';
@@ -53,7 +53,8 @@ export async function GET(request: NextRequest) {
   try {
     const id = getIdFromUrl(request);
     const [rows] = await dbQuery<any[]>(
-      'SELECT product_id, sku, product_name, category, unit, default_unit_price, currency, low_stock_threshold, active, date_created, last_updated, created_by, updated_by FROM products WHERE product_id = ? LIMIT 1',
+      `SELECT product_id, sku, product_name, category, unit, default_unit_price, currency, low_stock_threshold, active, date_created, last_updated, created_by, updated_by
+       FROM products WHERE product_id = ?${isForemanRole(session.role) ? ' AND active = 1' : ''} LIMIT 1`,
       [id],
     );
 

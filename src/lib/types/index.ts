@@ -376,6 +376,7 @@ export interface AgentCashHandoverRecord {
   recorded_by: string;
   recorded_by_name?: string;
   notes?: string;
+  product_breakdown?: Array<{ product_id: string; product_name: string; amount: number }>;
 }
 
 export interface DeliveryTrackingLocation {
@@ -754,6 +755,16 @@ export interface Transaction {
   updated_by_identity_key?: string;
   opening_stock: number;
   stock_added: number;
+  restock_lines?: Array<{
+    product_id: string;
+    product_name?: string;
+    quantity: number;
+    free_quantity: number;
+    chargeable_value: string;
+    unit_price: string;
+  }>;
+  payment_allocations?: Array<{ product_id: string; amount: string }>;
+  payment_source_recorded?: boolean;
   unit_price?: number;
   cash_collected: number;
   cash_collected_exact?: string;
@@ -791,6 +802,7 @@ export interface AdminStockMovement {
 }
 
 export interface AdminActivityRecord {
+  admin_stock_movement_id?: string;
   operation_id: string;
   action_type: 'transfer' | 'retrieval' | 'reversal';
   product_id: string;
@@ -816,6 +828,8 @@ export interface AdminActivityRecord {
   reversed_by_name?: string | null;
   reversal_reason?: string | null;
   status?: string | null;
+  stock_reversal_reason?: string | null;
+  stock_reversal_id?: string | null;
 }
 
 export type FactoryMovementType = 'production' | 'leaving_factory' | 'returned_factory';

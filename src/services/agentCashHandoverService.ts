@@ -3,6 +3,7 @@ import { getPool, transaction } from '@/lib/db';
 import type { AppUserRole } from '@/lib/authorization';
 import { TransactionJournalRepository } from '@/repositories/TransactionJournalRepository';
 import { AgentCashHandoverRepository } from '@/repositories/AgentCashHandoverRepository';
+import { recordAccountabilityEvidence } from '@/services/productFinancialTrackingService';
 
 export class CashHandoverHttpError extends Error { public readonly status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
 
@@ -32,6 +33,34 @@ export async function recordCompanyCashHandover(input: { agentUserId: unknown; a
   return transaction(async (connection) => {
     const repository = new AgentCashHandoverRepository(connection);
     const result = await repository.createHandover({ handover_id: handoverId, operation_id: operationId, agent_user_id: agentUserId, amount: handoverAmount, company_receiver: receiver, recorded_by: input.actorUserId, notes, handover_at: timestamp });
+    let productEvidenceRemaining = Math.min(handoverAmount, Math.max(0, result.collected));
+    if (productEvidenceRemaining > 0) {
+      const [payments] = await connection.query<any[]>(
+        `SELECT pps.payment_id, pps.amount,
+           COALESCE((SELECT SUM(e.amount) FROM product_accountability_evidence e WHERE e.payment_id = pps.payment_id AND e.status = 'verified'), 0) AS verified_amount
+         FROM product_payment_sources pps
+         WHERE EXISTS (
+           SELECT 1
+           FROM agent_accountability_events collection_event
+           WHERE collection_event.event_type = 'cash_collection'
+             AND collection_event.event_status = 'posted'
+             AND collection_event.collector_user_id = ?
+             AND collection_event.source_visit_id = pps.source_visit_id
+         )
+         ORDER BY pps.paid_at ASC, pps.payment_id ASC FOR UPDATE`, [agentUserId]);
+      for (const payment of payments) {
+        if (productEvidenceRemaining <= 0) break;
+        const available = Math.max(0, Number(payment.amount) - Number(payment.verified_amount ?? 0));
+        const evidenceAmount = Math.min(productEvidenceRemaining, available);
+        if (evidenceAmount <= 0) continue;
+        await recordAccountabilityEvidence(connection, {
+          operationId: `${operationId}:product:${payment.payment_id}`,
+          paymentId: String(payment.payment_id), amount: evidenceAmount.toFixed(2), method: 'cash_handover',
+          reference: handoverId, reason: notes ?? 'Company cash handover', actorUserId: input.actorUserId, verified: true,
+        });
+        productEvidenceRemaining -= evidenceAmount;
+      }
+    }
     await new TransactionJournalRepository(connection).create({ transaction_id: result.handover_id, timestamp, endpoint: '/accountability/cash-handovers', stage: 'record', status: 'success', payload: { action: 'company_cash_handover', ...result, agent_user_id: agentUserId, company_receiver: receiver, notes }, completed: true, actor: input.actorUserId, error_message: null, duration_ms: 0 });
     return result;
   });

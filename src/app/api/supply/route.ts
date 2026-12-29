@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { forbiddenResponse, getVerifiedSession, unauthorizedResponse } from '@/lib/session';
 import { isAgentRole, isSupervisorRole, isAdminOrSupervisorRole } from '@/lib/authorization';
+import { databaseOutcomeUnknownResponse } from '@/lib/apiErrorHandling.mjs';
 import { createSupply } from '@/services/supplyService';
 
 export async function POST(request: NextRequest) {
@@ -30,6 +31,8 @@ export async function POST(request: NextRequest) {
     });
     return Response.json({ status: 'success', data: result });
   } catch (error) {
+    const ambiguous = databaseOutcomeUnknownResponse(error);
+    if (ambiguous) return ambiguous;
     const status = error instanceof Error && 'statusCode' in error
       ? Number((error as { statusCode?: number }).statusCode) || 500
       : 500;

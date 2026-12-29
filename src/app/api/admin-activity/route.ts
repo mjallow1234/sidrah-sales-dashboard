@@ -47,6 +47,8 @@ function mapRow(row: any) {
     reversal_reason: row.reversal_reason ?? null,
     status: row.status ?? null,
     action_type: row.action_type ?? null,
+    stock_reversal_reason: row.stock_reversal_reason ?? null,
+    stock_reversal_id: row.stock_reversal_id ?? null,
   };
 }
 
@@ -133,7 +135,9 @@ export async function GET(request: NextRequest) {
         sr.name AS original_actor,
         vl.reversal_reason,
         CASE WHEN vl.reversal_operation_id IS NOT NULL THEN 'reversal' ELSE a.movement_type END AS action_type,
-        CASE WHEN vl.reversal_operation_id IS NOT NULL THEN 'Reversed' ELSE NULL END AS status
+        CASE WHEN vl.reversal_operation_id IS NOT NULL OR rr.reversal_id IS NOT NULL THEN 'Reversed' ELSE NULL END AS status,
+        rr.reversal_id AS stock_reversal_id,
+        rr.reason AS stock_reversal_reason
       FROM admin_stock_movements a
       LEFT JOIN products p ON p.product_id = a.product_id
       LEFT JOIN vendors sv ON sv.vendor_id = a.source_vendor_id
@@ -143,6 +147,7 @@ export async function GET(request: NextRequest) {
       LEFT JOIN app_users au ON au.user_id = a.admin_id
       LEFT JOIN app_users au2 ON au2.user_id = vl.reversed_by
       LEFT JOIN sales_reps sr ON sr.sales_rep_id = vl.sales_rep_id
+      LEFT JOIN admin_stock_retrieval_reversals rr ON rr.original_admin_stock_movement_id = a.admin_stock_movement_id
       ${whereClause}
       ORDER BY a.timestamp DESC, a.created_at DESC
     `;

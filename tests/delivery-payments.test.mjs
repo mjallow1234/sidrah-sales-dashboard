@@ -14,7 +14,7 @@ assert.match(migration, /CREATE TABLE IF NOT EXISTS delivery_payments/i);
 assert.match(migration, /payment_method VARCHAR\(128\)/i);
 assert.match(migration, /recorded_by VARCHAR\(32\)/i);
 assert.match(migration, /DPO_CASH.*Cash/i);
-assert.match(service, /amount.*finite|Number\(value\)/s);
+assert.match(service, /parseDeliveryPaymentAmount\(value\)/);
 assert.match(service, /amount.*greater than zero|positive/i);
 assert.match(repository, /recorded_at.*NOW|NOW\(\)/i);
 assert.match(service, /transaction\(/i);

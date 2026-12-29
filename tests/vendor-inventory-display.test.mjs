@@ -9,7 +9,8 @@ test('vendor detail displays authoritative stored vendor inventory stock', () =>
 
   assert.match(shell, /const currentStockTotal = hasVendorInventory/);
   assert.match(shell, /vendorInventory\.reduce\(\(sum, record\) => sum \+ \(record\.current_stock \?\? 0\), 0\)/);
-  assert.match(shell, /Current attributable quantity<\/dt><dd[^>]*>\{record\.current_stock\}<\/dd>/);
+  assert.match(shell, /Current attributable quantity/);
+  assert.match(shell, /<p className="mt-2 text-2xl font-semibold text-slate-900">\{currentStockTotal\}<\/p>/);
   assert.doesNotMatch(shell, /record\.total_stock_received \+ \(record\.transfer_in_quantity/);
 });
 

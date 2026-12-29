@@ -2,8 +2,14 @@
 
 import { VisitForm } from '@/components/forms/visit-form';
 import { useAuthQuery, useVendorsQuery } from '@/lib/hooks/queries';
+import { useSearchParams } from 'next/navigation';
+import { getSafeReturnTo } from '@/lib/navigation/vendorNavigation';
 
 export function VisitShell() {
+  const searchParams = useSearchParams();
+  const initialVendorId = searchParams.get('vendorId') || undefined;
+  const requestedReturnTo = searchParams.get('returnTo');
+  const returnTo = requestedReturnTo ? getSafeReturnTo(requestedReturnTo, '/visits') : undefined;
   const { data: vendors, isLoading, isError } = useVendorsQuery({ status: 'active' });
   const auth = useAuthQuery();
 
@@ -27,5 +33,5 @@ export function VisitShell() {
     ? (vendors ?? []).filter((vendor) => !vendor.sales_rep_id || vendor.sales_rep_id === auth.data?.sales_rep_id)
     : (vendors ?? []);
 
-  return <VisitForm vendors={visibleVendors} />;
+  return <VisitForm vendors={visibleVendors} initialVendorId={initialVendorId} returnTo={returnTo} />;
 }
