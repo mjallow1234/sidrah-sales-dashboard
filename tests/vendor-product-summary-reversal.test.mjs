@@ -32,6 +32,9 @@ test('Vendor Details labels compensated retrievals as reversed and retains trace
 
 test('Product Summary floors only displayed negative receivables and keeps vendor credit separate', () => {
   assert.match(shell, /balance_remaining: account\.balance_owed === null \? null : Math\.max\(0, account\.balance_owed\)/);
+  assert.match(shell, /function formatProductSummaryBalance\(value: number \| null\)/);
+  assert.match(shell, /Math\.max\(0, Number\(value\)\)/);
+  assert.match(shell, /formatProductSummaryBalance\(account\.balance_remaining\)/);
   assert.match(shell, /const vendorCredit = vendorBalance\?\.balance_owed != null && vendorBalance\.balance_owed < 0/);
   assert.match(shell, /This credit is separate from product balances/);
   assert.match(calculator, /balance_owed: unresolved \? null : account\.expected_cash - account\.cash_received/);

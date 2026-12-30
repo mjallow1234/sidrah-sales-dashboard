@@ -23,6 +23,13 @@ function formatMoney(value: unknown): string {
   return Number.isFinite(amount) ? amount.toLocaleString(undefined, { maximumFractionDigits: 2 }) : 'Unavailable';
 }
 
+function formatProductSummaryBalance(value: number | null): string {
+  if (value === null) return 'Unavailable';
+  // Product Summary is a receivable display. Keep signed ledger and vendor
+  // balance values unchanged; only suppress a retrieval/reversal overrun here.
+  return `GMD ${Math.max(0, Number(value)).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+}
+
 export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const searchParams = useSearchParams();
   const pathname = usePathname();
@@ -353,7 +360,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
                     <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{account.supplied_quantity}</dd></div>
                     <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">GMD {account.chargeable_value.toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
                     <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {account.cash_received.toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
-                    <div><dt className="text-slate-500">Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{account.balance_remaining === null ? 'Unavailable' : `GMD ${account.balance_remaining.toLocaleString(undefined, { maximumFractionDigits: 2 })}`}</dd></div>
+                    <div><dt className="text-slate-500">Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryBalance(account.balance_remaining)}</dd></div>
                   </dl>
                 </article>
               ))
