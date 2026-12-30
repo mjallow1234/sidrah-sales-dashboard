@@ -125,7 +125,17 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     legacyProductAccounts,
     productFinancials?.products ?? [],
     productTrackingReconciles,
-  ).map((account) => ({ ...account, chargeable_value: account.expected_cash, balance_remaining: account.balance_owed }));
+  ).map((account) => ({
+    ...account,
+    chargeable_value: account.expected_cash,
+    // Product Summary is a receivable view. Keep the signed calculation intact
+    // elsewhere, but do not present a retrieval/reversal overrun as money still
+    // owed. Genuine vendor credit remains visible in the authoritative balance.
+    balance_remaining: account.balance_owed === null ? null : Math.max(0, account.balance_owed),
+  }));
+  const vendorCredit = vendorBalance?.balance_owed != null && vendorBalance.balance_owed < 0
+    ? Math.abs(vendorBalance.balance_owed)
+    : 0;
 
   function requestDelete() {
     if (!vendor || !window.confirm(`Permanently delete ${vendor.vendor_name} (${vendor.vendor_id})? This cannot be undone.`)) return;
@@ -247,7 +257,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
 
         <VendorLocationPanel vendorId={vendorId} canOperate={canOperateVendor} />
 
-        {canViewProductFinances ? <section className="rounded-3xl border border-sidrah-200 bg-white p-5 shadow-soft">
+        {canViewProductFinances && productFinancials ? <section className="rounded-3xl border border-sidrah-200 bg-white p-5 shadow-soft">
           <div>
             <p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Product finances</p>
             <h2 className="mt-2 text-xl font-semibold text-slate-900">Tracked product obligations</h2>
@@ -307,6 +317,11 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
               <h2 className="mt-2 text-xl font-semibold text-slate-900">Products and balances</h2>
             </div>
           </div>
+          {vendorCredit > 0 ? (
+            <p className="mt-4 rounded-2xl bg-emerald-50 p-3 text-sm text-emerald-800">
+              Vendor credit: <span className="font-semibold">GMD {vendorCredit.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>. This credit is separate from product balances.
+            </p>
+          ) : null}
 
           {showInventoryError ? (
             <div className="rounded-3xl bg-rose-50 p-4 text-sm text-rose-700">
