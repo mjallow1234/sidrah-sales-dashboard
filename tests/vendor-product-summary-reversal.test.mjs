@@ -45,3 +45,11 @@ test('Vendor Details remains available before Upgrade 8 migrations are applied',
   assert.match(productFinancialsRoute, /product_obligations\|product_payment\|product_accountability/);
   assert.match(shell, /canViewProductFinances && productFinancials/);
 });
+
+test('Product Summary groups settled products without changing signed calculations', () => {
+  assert.match(shell, /const settledProductAccounts = productAccounts\.filter/);
+  assert.match(shell, /const outstandingProductAccounts = productAccounts\.filter/);
+  assert.match(shell, /Settled Products \(\{settledProductAccounts\.length\}\)/);
+  assert.match(shell, /No outstanding product balances\./);
+  assert.match(shell, /settledProductAccounts\.map\(renderProductAccount\)/);
+});

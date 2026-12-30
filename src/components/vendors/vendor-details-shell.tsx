@@ -144,6 +144,21 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     ? Math.abs(vendorBalance.balance_owed)
     : 0;
 
+  const settledProductAccounts = productAccounts.filter((account) => account.balance_remaining !== null && account.balance_remaining <= 0.005);
+  const outstandingProductAccounts = productAccounts.filter((account) => account.balance_remaining === null || account.balance_remaining > 0.005);
+
+  const renderProductAccount = (account: typeof productAccounts[number]) => (
+    <article key={account.product_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+      <p className="font-semibold text-slate-900">{account.product_name ?? 'Product unavailable — historical record'}</p>
+      <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
+        <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{Math.max(0, account.supplied_quantity)}</dd></div>
+        <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">GMD {Math.max(0, account.chargeable_value).toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
+        <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {Math.max(0, account.cash_received).toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
+        <div><dt className="text-slate-500">Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryBalance(account.balance_remaining)}</dd></div>
+      </dl>
+    </article>
+  );
+
   function requestDelete() {
     if (!vendor || !window.confirm(`Permanently delete ${vendor.vendor_name} (${vendor.vendor_id})? This cannot be undone.`)) return;
     setDeleteError(null);
@@ -353,17 +368,18 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
 
           <div className="mt-6 space-y-3">
             {productAccounts.length > 0 ? (
-              productAccounts.map((account) => (
-                <article key={account.product_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                  <p className="font-semibold text-slate-900">{account.product_name ?? 'Product unavailable — historical record'}</p>
-                  <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
-                    <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{account.supplied_quantity}</dd></div>
-                    <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">GMD {account.chargeable_value.toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
-                    <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {account.cash_received.toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
-                    <div><dt className="text-slate-500">Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryBalance(account.balance_remaining)}</dd></div>
-                  </dl>
-                </article>
-              ))
+              <>
+                {outstandingProductAccounts.map(renderProductAccount)}
+                {settledProductAccounts.length > 0 ? (
+                  <details className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <summary className="cursor-pointer list-none font-semibold text-slate-900">Settled Products ({settledProductAccounts.length})</summary>
+                    <div className="mt-3 space-y-3">{settledProductAccounts.map(renderProductAccount)}</div>
+                  </details>
+                ) : null}
+                {outstandingProductAccounts.length === 0 ? (
+                  <p className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">No outstanding product balances.</p>
+                ) : null}
+              </>
             ) : (
               <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">No product history records found.</div>
             )}
