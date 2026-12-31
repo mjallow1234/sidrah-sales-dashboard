@@ -135,6 +135,12 @@ export async function GET(request: NextRequest) {
         WHERE asm.movement_type = 'retrieval'
           AND asm.source_vendor_id = vendor_inventory.vendor_id
           AND asm.product_id = vendor_inventory.product_id
+          AND NOT EXISTS (
+            SELECT 1
+            FROM visit_logs reversal_visit
+            WHERE reversal_visit.reversal_operation_id = asm.operation_id
+              AND reversal_visit.is_reversed = TRUE
+          )
       ), 0) AS retrieval_quantity
       FROM vendor_inventory ${whereClause} ORDER BY vendor_id ASC, product_id ASC`;
     const [rows] = await dbQuery<any[]>(sql, params);

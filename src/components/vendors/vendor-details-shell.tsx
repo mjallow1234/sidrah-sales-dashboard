@@ -30,6 +30,14 @@ function formatProductSummaryBalance(value: number | null): string {
   return `GMD ${Math.max(0, Number(value)).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
 }
 
+function formatProductSummaryAmount(value: unknown): string {
+  if (value === null || value === undefined || value === '') return 'Unavailable';
+  const amount = Number(value);
+  return Number.isFinite(amount)
+    ? Math.max(0, amount).toLocaleString(undefined, { maximumFractionDigits: 2 })
+    : 'Unavailable';
+}
+
 export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const searchParams = useSearchParams();
   const pathname = usePathname();
@@ -138,24 +146,47 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     // Product Summary is a receivable view. Keep the signed calculation intact
     // elsewhere, but do not present a retrieval/reversal overrun as money still
     // owed. Genuine vendor credit remains visible in the authoritative balance.
-    balance_remaining: account.balance_owed === null ? null : Math.max(0, account.balance_owed),
+    balance_remaining: account.balance_owed,
+    verified_balance_remaining: account.verified_balance_owed ?? account.balance_owed,
   }));
   const vendorCredit = vendorBalance?.balance_owed != null && vendorBalance.balance_owed < 0
     ? Math.abs(vendorBalance.balance_owed)
     : 0;
 
-  const settledProductAccounts = productAccounts.filter((account) => account.balance_remaining !== null && account.balance_remaining <= 0.005);
-  const outstandingProductAccounts = productAccounts.filter((account) => account.balance_remaining === null || account.balance_remaining > 0.005);
+  const settledProductAccounts = productAccounts.filter((account) => !account.unresolved && account.balance_remaining !== null && account.balance_remaining <= 0.005);
+  const outstandingProductAccounts = productAccounts.filter((account) => account.unresolved || account.balance_remaining === null || account.balance_remaining > 0.005);
+  const verifiedProductOutstanding = productAccounts.reduce((sum, account) => {
+    const balance = Number(account.verified_balance_remaining ?? 0);
+    return sum + (balance > 0.005 ? balance : 0);
+  }, 0);
+  const authoritativeOutstanding = vendorBalance?.balance_owed != null && vendorBalance.balance_owed > 0.005
+    ? Number(vendorBalance.balance_owed)
+    : 0;
+  const unattributedOutstanding = Math.max(authoritativeOutstanding - verifiedProductOutstanding, 0);
+  const unresolvedHistoricalQuantity = productAccounts.reduce((sum, account) => sum + Number(account.unresolved_quantity ?? 0), 0);
+  const unallocatedHistoricalPayments = Number(productFinancials?.unappliedAmount ?? 0);
+  const hasProductReconciliation = vendorBalance?.balance_owed != null && (
+    vendorCredit > 0.005 || unattributedOutstanding > 0.005 || unresolvedHistoricalQuantity > 0 || unallocatedHistoricalPayments > 0.005
+  );
+  const productNameCounts = new Map<string, number>();
+  for (const account of productAccounts) {
+    const name = account.product_name ?? account.product_id;
+    productNameCounts.set(name, (productNameCounts.get(name) ?? 0) + 1);
+  }
 
   const renderProductAccount = (account: typeof productAccounts[number]) => (
     <article key={account.product_id} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-      <p className="font-semibold text-slate-900">{account.product_name ?? 'Product unavailable — historical record'}</p>
+      <p className="font-semibold text-slate-900">
+        {account.product_name ?? 'Product unavailable'}
+        {account.unresolved || (productNameCounts.get(account.product_name ?? account.product_id) ?? 0) > 1 ? ` · ${account.product_id} (historical record)` : ''}
+      </p>
       <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
         <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{Math.max(0, account.supplied_quantity)}</dd></div>
-        <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">GMD {Math.max(0, account.chargeable_value).toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
+        <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">{account.unresolved && Number(account.chargeable_value ?? 0) <= 0 ? 'Unavailable' : `GMD ${formatProductSummaryAmount(account.chargeable_value)}`}</dd></div>
         <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {Math.max(0, account.cash_received).toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
-        <div><dt className="text-slate-500">Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryBalance(account.balance_remaining)}</dd></div>
+        <div><dt className="text-slate-500">Verified Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{account.verified_balance_remaining == null || (account.unresolved && Number(account.verified_balance_remaining) <= 0) ? 'Unavailable' : `GMD ${formatProductSummaryAmount(account.verified_balance_remaining)}`}</dd></div>
       </dl>
+      {account.unresolved ? <p className="mt-3 text-xs text-amber-800">{Number(account.unresolved_quantity ?? 0).toLocaleString()} historical unit(s) have unresolved valuation. The amount above is the verified component only.</p> : null}
     </article>
   );
 
@@ -343,6 +374,20 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             <p className="mt-4 rounded-2xl bg-emerald-50 p-3 text-sm text-emerald-800">
               Vendor credit: <span className="font-semibold">GMD {vendorCredit.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>. This credit is separate from product balances.
             </p>
+          ) : null}
+
+          {hasProductReconciliation ? (
+            <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <p className="font-semibold">Financial reconciliation</p>
+              <dl className="mt-3 grid gap-2 sm:grid-cols-2">
+                <div className="flex justify-between gap-3"><dt>Overall vendor balance</dt><dd className="font-semibold">{vendorCredit > 0 ? `GMD ${formatProductSummaryAmount(vendorCredit)} credit` : `GMD ${formatProductSummaryAmount(authoritativeOutstanding)}`}</dd></div>
+                <div className="flex justify-between gap-3"><dt>Verified product outstanding</dt><dd className="font-semibold">GMD {formatProductSummaryAmount(verifiedProductOutstanding)}</dd></div>
+                {unattributedOutstanding > 0.005 ? <div className="flex justify-between gap-3"><dt>Outstanding not attributed to a product</dt><dd className="font-semibold">GMD {formatProductSummaryAmount(unattributedOutstanding)}</dd></div> : null}
+                {unallocatedHistoricalPayments > 0.005 ? <div className="flex justify-between gap-3"><dt>Unallocated historical payments</dt><dd className="font-semibold">GMD {formatProductSummaryAmount(unallocatedHistoricalPayments)}</dd></div> : null}
+                {unresolvedHistoricalQuantity > 0 ? <div className="flex justify-between gap-3"><dt>Unresolved historical quantity</dt><dd className="font-semibold">{unresolvedHistoricalQuantity.toLocaleString()} units</dd></div> : null}
+              </dl>
+              {unattributedOutstanding > 0.005 ? <p className="mt-3 text-xs text-amber-800">This difference is not an automatic product allocation. Historical or movement records require review.</p> : null}
+            </div>
           ) : null}
 
           {showInventoryError ? (

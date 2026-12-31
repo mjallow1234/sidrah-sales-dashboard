@@ -13,6 +13,15 @@ test('legacy Product Summary nets an admin retrieval reversal exactly once', () 
   assert.match(calculator, /balance_owed: unresolved \? null : account\.expected_cash - account\.cash_received/);
   assert.match(calculator, /account\.supplied_quantity -= removedQuantity/);
   assert.match(calculator, /account\.expected_cash -= removedQuantity/);
+  assert.match(route, /reversal_visit\.reversal_operation_id = asm\.operation_id/);
+  assert.match(route, /reversal_visit\.is_reversed = TRUE/);
+});
+
+test('Product Summary never substitutes a current catalogue price for an unvalued historical supply', () => {
+  assert.doesNotMatch(calculator, /prices\.get\(line\.product_id\)/);
+  assert.doesNotMatch(calculator, /prices\.get\(inventory\.product_id\)/);
+  assert.match(calculator, /chargeable_value: String\(transaction\.expected_cash/);
+  assert.match(calculator, /const unitValue = Number\(inventory\.average_unit_value/);
 });
 
 test('Product Summary uses tracked net values only when tracking reconciles exactly', () => {
@@ -30,11 +39,14 @@ test('Vendor Details labels compensated retrievals as reversed and retains trace
   assert.match(shell, /movement\.stock_reversal_reason/);
 });
 
-test('Product Summary floors only displayed negative receivables and keeps vendor credit separate', () => {
-  assert.match(shell, /balance_remaining: account\.balance_owed === null \? null : Math\.max\(0, account\.balance_owed\)/);
-  assert.match(shell, /function formatProductSummaryBalance\(value: number \| null\)/);
-  assert.match(shell, /Math\.max\(0, Number\(value\)\)/);
-  assert.match(shell, /formatProductSummaryBalance\(account\.balance_remaining\)/);
+test('Product Summary preserves verified components and keeps vendor credit separate', () => {
+  assert.match(shell, /function formatProductSummaryAmount\(value: unknown\)/);
+  assert.match(shell, /verified_balance_remaining/);
+  assert.match(shell, /historical unit\(s\) have unresolved valuation/);
+  assert.match(shell, /const unattributedOutstanding/);
+  assert.doesNotMatch(shell, /balance_remaining: account\.balance_owed === null \? null : Math\.max\(0, account\.balance_owed\)/);
+  assert.match(shell, /Math\.max\(0, amount\)/);
+  assert.match(shell, /Verified Balance Owed/);
   assert.match(shell, /const vendorCredit = vendorBalance\?\.balance_owed != null && vendorBalance\.balance_owed < 0/);
   assert.match(shell, /This credit is separate from product balances/);
   assert.match(calculator, /balance_owed: unresolved \? null : account\.expected_cash - account\.cash_received/);
