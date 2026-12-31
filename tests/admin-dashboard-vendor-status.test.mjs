@@ -16,6 +16,6 @@ test('status cards open vendor-specific modal rows that retain vendor detail nav
   const ui = read('src/components/dashboard/admin-control-center.tsx');
   assert.match(ui, /Vendor Status/);
   assert.match(ui, /status\.vendors\.map/);
-  assert.match(ui, /href: `\/vendors\/\$\{vendor\.vendorId\}`/);
+  assert.match(ui, /href: vendorHref\(vendor\.vendorId/);
   assert.match(ui, /kind: 'summary'/);
 });

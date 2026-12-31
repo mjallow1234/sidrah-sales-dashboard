@@ -3,6 +3,7 @@ import { forbiddenResponse, getVerifiedSession, unauthorizedResponse } from '@/l
 import { isAdminOrSupervisorRole, isDeliveryRole } from '@/lib/authorization';
 import { completeDeliveryAsAdmin, markDeliveryDelivered } from '@/services/deliveryService';
 import { requirePermission } from '@/lib/server/permissionEvaluator';
+import { databaseOutcomeUnknownResponse } from '@/lib/apiErrorHandling.mjs';
 
 function getDeliveryId(request: NextRequest): string {
   const { pathname } = request.nextUrl;
@@ -31,6 +32,8 @@ export async function POST(request: NextRequest) {
       : await markDeliveryDelivered(deliveryId, session.userId ?? '', payload?.comment, payload?.empty_gallons_received, payload?.returnable_receipts);
     return Response.json({ status: 'success', data: result });
   } catch (error: unknown) {
+    const ambiguous = databaseOutcomeUnknownResponse(error);
+    if (ambiguous) return ambiguous;
     if (error instanceof Error && 'status' in error) {
       const status = (error as any).status || 500;
       return Response.json({ status: 'error', message: error.message }, { status });

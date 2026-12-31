@@ -19,8 +19,8 @@ export async function POST(request: NextRequest) {
   if (!canRecordDeliveryPayment(session.role)) return forbiddenResponse();
   try {
     const payload = await request.json().catch(() => ({}));
-    const result = await recordDeliveryPayment(getDeliveryId(request), payload?.amount, payload?.payment_option_id, session.userId ?? '');
-    return Response.json({ status: 'success', data: result }, { status: 201 });
+    const result = await recordDeliveryPayment(getDeliveryId(request), payload?.amount, payload?.payment_option_id, session.userId ?? '', request.headers.get('Idempotency-Key'));
+    return Response.json({ status: 'success', data: result }, { status: result.replayed ? 200 : 201 });
   } catch (error: unknown) {
     const ambiguous = databaseOutcomeUnknownResponse(error);
     if (ambiguous) return ambiguous;

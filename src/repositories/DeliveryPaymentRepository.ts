@@ -2,6 +2,7 @@ import type { DeliveryPayment, DeliveryPaymentCorrection, DeliveryPaymentHistory
 import type { RepositoryDbClient } from './types';
 import { BaseRepository } from './BaseRepository';
 import { NotFoundError } from './errors';
+import { sumDeliveryPaymentAmounts } from '@/lib/deliveryPaymentInput.mjs';
 
 export class DeliveryPaymentRepository extends BaseRepository {
   constructor(db: RepositoryDbClient) {
@@ -54,10 +55,19 @@ export class DeliveryPaymentRepository extends BaseRepository {
     if (!rows.length) throw new NotFoundError('Delivery', deliveryId);
   }
 
-  public async createPayment(payload: { payment_id: string; delivery_id: string; payment_option_id: string; payment_method: string; amount: number; recorded_by: string }): Promise<void> {
+  public async findIdempotentPayment(idempotencyKey: string): Promise<any | null> {
+    const [rows] = await this.execute<any[]>(
+      `SELECT payment_id, delivery_id, payment_option_id, request_fingerprint, recorded_by
+       FROM delivery_payments WHERE idempotency_key = ? LIMIT 1`,
+      [idempotencyKey],
+    );
+    return rows?.[0] ?? null;
+  }
+
+  public async createPayment(payload: { payment_id: string; delivery_id: string; payment_option_id: string; payment_method: string; amount: number; recorded_by: string; idempotency_key: string; request_fingerprint: string }): Promise<void> {
     await this.execute(
-      `INSERT INTO delivery_payments (payment_id, delivery_id, payment_option_id, payment_method, amount, recorded_by, recorded_at)
-       VALUES (:payment_id, :delivery_id, :payment_option_id, :payment_method, :amount, :recorded_by, NOW())`,
+      `INSERT INTO delivery_payments (payment_id, delivery_id, payment_option_id, payment_method, amount, recorded_by, recorded_at, idempotency_key, request_fingerprint)
+       VALUES (:payment_id, :delivery_id, :payment_option_id, :payment_method, :amount, :recorded_by, NOW(), :idempotency_key, :request_fingerprint)`,
       payload
     );
   }
@@ -78,12 +88,12 @@ export class DeliveryPaymentRepository extends BaseRepository {
       delivery_id: String(row.delivery_id),
       payment_option_id: String(row.payment_option_id),
       payment_method: String(row.payment_method),
-      amount: Number(row.amount),
+      amount: String(row.amount),
       recorded_by: String(row.recorded_by),
       recorded_by_name: row.recorded_by_name || row.recorded_by_username || 'Unknown user',
       recorded_at: String(row.recorded_at),
     }));
-    return { payments, total_amount: payments.reduce((total, payment) => total + payment.amount, 0) };
+    return { payments, total_amount: sumDeliveryPaymentAmounts(payments.map((payment) => payment.amount)) };
   }
 
   public async listSummary(date: string, location?: string, customerSearch?: string): Promise<DeliveryPaymentSummary> {
@@ -109,7 +119,7 @@ export class DeliveryPaymentRepository extends BaseRepository {
     const records = Array.isArray(rows) ? rows : [];
     const payments = records.map((row) => ({
       payment_id: String(row.payment_id), delivery_id: String(row.delivery_id), payment_option_id: String(row.payment_option_id),
-      payment_method: String(row.payment_method), amount: Number(row.amount), recorded_by: String(row.recorded_by),
+      payment_method: String(row.payment_method), amount: String(row.amount), recorded_by: String(row.recorded_by),
       recorded_by_name: row.recorded_by_name || row.recorded_by_username || 'Unknown user', recorded_at: String(row.recorded_at),
       customer_name: String(row.customer_name), delivery_address: String(row.delivery_address),
       claimed_by_name: row.claimed_by_name || row.claimed_by_username || undefined,
@@ -122,7 +132,7 @@ export class DeliveryPaymentRepository extends BaseRepository {
       date,
       locations: (Array.isArray(locationRows) ? locationRows : []).map((row) => String(row.delivery_address)),
       payments,
-      total_amount: payments.reduce((total, payment) => total + payment.amount, 0),
+      total_amount: sumDeliveryPaymentAmounts(payments.map((payment) => payment.amount)),
     };
   }
 

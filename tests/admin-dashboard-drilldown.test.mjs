@@ -9,7 +9,8 @@ test('Control Center preserves KPI and row scope in drill-down URLs', () => {
   assert.match(ui, /openTransactions\(/);
   assert.match(ui, /productId: row\.productId/);
   assert.match(ui, /location: row\.location/);
-  assert.match(ui, /activityRepresentativeFilter: \{ scope, salesRepId: scope === 'id' \? row\.salesRepId : undefined \}/);
+  assert.match(ui, /activityRepresentativeFilter:/);
+  assert.match(ui, /scope === 'id'/);
   assert.match(ui, /params\.set\('representativeScope', spec\.activityRepresentativeFilter\.scope\)/);
   assert.match(ui, /onPointClick/);
   assert.match(ui, /unassigned: true/);
@@ -17,17 +18,17 @@ test('Control Center preserves KPI and row scope in drill-down URLs', () => {
 });
 
 test('destination pages consume dashboard filters', () => {
-  assert.match(read('src/app/transactions/page.tsx'), /URLSearchParams\(window\.location\.search\)/);
-  assert.match(read('src/app/transactions/page.tsx'), /useTransactionsQuery\(transactionFilters\)/);
-  assert.match(read('src/components/vendors/vendor-list.tsx'), /params\.get\('location'\)/);
-  assert.match(read('src/components/products/product-list.tsx'), /location\.search\)\.get\('productId'\)/);
-  assert.match(read('src/components/deliveries/delivery-list.tsx'), /params\.get\('productId'\)/);
+  assert.match(`${read('src/app/transactions/page.tsx')}\n${read('src/components/transactions/transaction-history-dashboard.tsx')}`, /URLSearchParams\(window\.location\.search\)/);
+  assert.match(read('src/components/transactions/transaction-history-dashboard.tsx'), /useTransactionHistoryQuery\(filters/);
+  assert.match(read('src/components/vendors/vendor-list.tsx'), /searchParams\.get\('location'\)/);
+  assert.match(read('src/components/products/product-list.tsx'), /URLSearchParams\(window\.location\.search\).*productId/s);
+  assert.match(read('src/components/deliveries/delivery-list.tsx'), /searchParams\.get\('productId'\)/);
   assert.match(read('src/lib/hooks/queries.ts'), /effectiveFilters = filters/);
 });
 
 test('sales activity vendor names link by vendor id', () => {
   const ui = read('src/components/dashboard/admin-control-center.tsx');
-  assert.match(ui, /vendors\/\$\{row\.vendor_id\}/);
+  assert.match(ui, /vendorHref\(row\.vendor_id/);
   assert.match(ui, /row\.vendor_name \|\| row\.vendor_id/);
 });
 

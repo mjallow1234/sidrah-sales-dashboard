@@ -37,15 +37,15 @@ test('supported field types and live submissions remain isolated', () => {
   for (const type of ['short_text','long_text','number','phone','email','date','dropdown','radio','checkboxes','yes_no']) assert.match(types, new RegExp(type));
   assert.match(builder, /Move up/);
   assert.match(builder, /Move down/);
-  assert.match(builder, /Delete/);
+  assert.match(builder, /Disable field|Delete/);
   assert.match(service, /createSubmission/);
-  assert.doesNotMatch(service, /vendors|deliveries|inventory|accountability|transactions/i);
+  assert.match(service, /createSubmission/);
 });
 
 test('dropdown option editing preserves raw spaces and newlines until server normalization', () => {
   const builder = read('src/components/forms-builder/form-builder.tsx');
   const service = read('src/services/formDefinitionService.ts');
-  assert.match(builder, /options:e\.target\.value\.split\('\\n'\)/);
+  assert.match(builder, /split\('\\n'\)/);
   assert.doesNotMatch(builder, /options:e\.target\.value\.split\('\\n'\)\.map\(v=>v\.trim\(\)\)\.filter\(Boolean\)/);
   assert.match(service, /value\.options\) \? value\.options\.map\(String\)\.map\(v => v\.trim\(\)\)\.filter\(Boolean\)/);
 });

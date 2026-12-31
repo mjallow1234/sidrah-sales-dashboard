@@ -34,6 +34,7 @@ function mapVendorBalanceRow(row: any): VendorBalance {
     total_expected_cash: Number(row.total_expected_cash) || 0,
     cash_collected: Number(row.cash_collected) || 0,
     balance_owed: Number(row.balance_owed) || 0,
+    balance_exists: row.balance_owed !== null && row.balance_owed !== undefined,
     date_created: formatDateValue(row.date_created),
     last_updated: formatDateTimeValue(row.last_updated),
   };

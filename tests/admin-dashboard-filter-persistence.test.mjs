@@ -26,5 +26,5 @@ test('Admin Dashboard serializes only non-empty filter values and preserves othe
 test('Admin Dashboard keeps modal drill-downs local while route links remain normal history navigation', () => {
   const ui = read('src/components/dashboard/admin-control-center.tsx');
   assert.match(ui, /setDetail\(null\)/);
-  assert.match(ui, /href: `\/vendors\/\$\{vendor\.vendorId\}`/);
+  assert.match(ui, /href: vendorHref\(vendor\.vendorId/);
 });

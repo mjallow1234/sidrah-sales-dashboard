@@ -1,4 +1,5 @@
 import type { Transaction } from '@/lib/types';
+import { createApiRequestError } from '@/lib/apiErrorHandling.mjs';
 
 function mapVisitLogToTransaction(log: any): Transaction {
   return {
@@ -63,7 +64,7 @@ async function fetchJson(path: string, options: RequestInit = {}) {
   }
 
   if (!response.ok) {
-    throw new Error(json?.message || `Request failed: ${response.status}`);
+    throw createApiRequestError(response.status, json, `Request failed: ${response.status}`);
   }
 
   return json;

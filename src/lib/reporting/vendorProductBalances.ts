@@ -37,6 +37,37 @@ export function mergeCompleteTrackedProductAccounts(
   return [...trackedAccounts, ...legacyAccounts.filter((account) => !trackedIds.has(account.product_id))];
 }
 
+export function applyVendorProductAdjustments(
+  accounts: VendorProductAccount[],
+  adjustments: Array<{ product_id?: string | null; field_name: string; adjustment_difference: string | number }>,
+  productNames: Map<string, string> = new Map(),
+): VendorProductAccount[] {
+  const byProduct = new Map(accounts.map((account) => [account.product_id, { ...account }]));
+  for (const adjustment of adjustments) {
+    if (!adjustment.product_id) continue;
+    const productId = String(adjustment.product_id);
+    const account = byProduct.get(productId) ?? {
+      vendor_id: '', vendor_name: '', product_id: productId, product_name: productNames.get(productId) ?? null,
+      supplied_quantity: 0, expected_cash: 0, cash_received: 0, balance_owed: null, unresolved: true, unresolved_quantity: 0,
+    };
+    const delta = Number(adjustment.adjustment_difference ?? 0);
+    if (adjustment.field_name === 'supplied_quantity' || adjustment.field_name === 'attributable_stock_quantity') account.supplied_quantity += delta;
+    if (adjustment.field_name === 'expected_cash' || adjustment.field_name === 'unresolved_historical_valuation') account.expected_cash += delta;
+    if (adjustment.field_name === 'product_cash_received') account.cash_received += delta;
+    if (adjustment.field_name === 'outstanding_product_balance') {
+      account.balance_owed = (account.balance_owed ?? account.expected_cash - account.cash_received) + delta;
+      account.verified_balance_owed = (account.verified_balance_owed ?? account.expected_cash - account.cash_received) + delta;
+    }
+    if (adjustment.field_name === 'unresolved_historical_quantity') account.unresolved_quantity = Math.max(0, Number(account.unresolved_quantity ?? 0) + delta);
+    account.verified_balance_owed ??= account.expected_cash - account.cash_received;
+    if (adjustment.field_name !== 'outstanding_product_balance') account.verified_balance_owed = account.expected_cash - account.cash_received;
+    account.unresolved = Boolean(account.unresolved) && Number(account.unresolved_quantity ?? 0) > 0;
+    if (!account.unresolved && account.balance_owed === null) account.balance_owed = account.verified_balance_owed;
+    byProduct.set(productId, account);
+  }
+  return Array.from(byProduct.values());
+}
+
 export function transactionSuppliedQuantity(transaction: Transaction): number {
   if (transaction.restock_lines && transaction.restock_lines.length > 0) {
     return transaction.restock_lines.reduce((sum, line) => sum + Number(line.quantity || 0), 0);
@@ -80,6 +111,9 @@ export function calculateVendorProductAccounts(
         product_name: transaction.product_name,
         quantity: Number(transaction.stock_added ?? 0),
         free_quantity: 0,
+        // An explicit visit expected_cash is a historical snapshot. A current
+        // catalogue price is not a historical valuation and must never be
+        // substituted here.
         chargeable_value: String(transaction.expected_cash_exact ?? ''),
         unit_price: String(transaction.unit_price ?? ''),
       }];
@@ -92,10 +126,10 @@ export function calculateVendorProductAccounts(
         : quantity > 0 && unitPrice > 0 ? quantity * unitPrice : 0;
       account.supplied_quantity += quantity;
       account.expected_cash += chargeableValue;
-      if (quantity > 0 && chargeableValue <= 0 && unitPrice <= 0) {
-        account.unresolved = true;
-        account.unresolved_quantity = (account.unresolved_quantity ?? 0) + quantity;
-      }
+    if (quantity > 0 && chargeableValue <= 0 && unitPrice <= 0) {
+      account.unresolved = true;
+      account.unresolved_quantity = (account.unresolved_quantity ?? 0) + quantity;
+    }
     }
     if (transaction.payment_allocations && transaction.payment_allocations.length > 0) {
       for (const allocation of transaction.payment_allocations) {
@@ -113,6 +147,8 @@ export function calculateVendorProductAccounts(
     const openingQuantity = Math.max(totalReceived - account.supplied_quantity - transferIn, 0);
     const lifetimeReceived = Math.max(totalReceived - openingQuantity, 0);
     const extraQuantity = Math.max(lifetimeReceived - account.supplied_quantity, 0);
+    // Inventory without a persisted valuation is unresolved. The current
+    // catalogue price is not evidence of the original supply valuation.
     const unitValue = Number(inventory.average_unit_value ?? 0);
     account.supplied_quantity += extraQuantity;
     account.expected_cash += extraQuantity > 0 && unitValue > 0 ? extraQuantity * unitValue : 0;

@@ -57,7 +57,7 @@ export function useDeliveryPaymentSummaryQuery(filters: { date: string; location
 
 export function useRecordDeliveryPaymentMutation() {
   const client = useQueryClient();
-  return useMutation({ mutationFn: ({ deliveryId, amount, paymentOptionId }: { deliveryId: string; amount: number | string; paymentOptionId: string }) => recordDeliveryPayment(deliveryId, Number(amount), paymentOptionId), onSuccess: (_data, variables) => { client.invalidateQueries({ queryKey: ['deliveryPayments', variables.deliveryId] }); client.invalidateQueries({ queryKey: ['deliveryPaymentSummary'] }); } });
+  return useMutation({ mutationFn: ({ deliveryId, amount, paymentOptionId, idempotencyKey }: { deliveryId: string; amount: number | string; paymentOptionId: string; idempotencyKey: string }) => recordDeliveryPayment(deliveryId, Number(amount), paymentOptionId, idempotencyKey), onSuccess: (_data, variables) => { client.invalidateQueries({ queryKey: ['deliveryPayments', variables.deliveryId] }); client.invalidateQueries({ queryKey: ['deliveryPaymentSummary'] }); } });
 }
 
 export function useCorrectDeliveryPaymentMutation() {

@@ -1,10 +1,16 @@
 'use client';
 
 import Link from 'next/link';
+import { useEffect, useState } from 'react';
 import { useProductsQuery } from '@/lib/hooks/queries';
 
 export function ProductList() {
+  const [selectedProductId, setSelectedProductId] = useState<string | undefined>();
+  useEffect(() => {
+    setSelectedProductId(new URLSearchParams(window.location.search).get('productId') || undefined);
+  }, []);
   const { data: products, isLoading, isError } = useProductsQuery();
+  const visibleProducts = selectedProductId ? (products ?? []).filter((product) => product.product_id === selectedProductId) : (products ?? []);
 
   return (
     <div className="space-y-4">
@@ -14,7 +20,7 @@ export function ProductList() {
         <div className="rounded-3xl border border-rose-200 bg-rose-50 p-4 text-rose-700">Unable to load products. Try again later.</div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2">
-          {(products ?? []).map((product) => (
+          {visibleProducts.map((product) => (
             <div key={product.product_id} className="rounded-3xl border border-slate-200 bg-white p-4 shadow-soft">
               <div className="flex items-start justify-between gap-3">
                 <p className="font-semibold text-slate-900">{product.product_name}</p>
@@ -27,6 +33,7 @@ export function ProductList() {
               <p className="mt-1 text-sm text-slate-500">Status: {product.active ? 'Active' : 'Inactive'}</p>
             </div>
           ))}
+          {visibleProducts.length === 0 ? <p className="rounded-2xl bg-slate-50 p-4 text-sm text-slate-600">No products match the selected filter.</p> : null}
         </div>
       )}
     </div>

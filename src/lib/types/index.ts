@@ -132,6 +132,8 @@ export interface VendorBalance {
   total_expected_cash: number;
   cash_collected: number;
   balance_owed: number;
+  /** False means no authoritative balance row exists; it is not a zero balance. */
+  balance_exists?: boolean;
   date_created: string;
   last_updated: string;
   opening_balance_locked_at?: string | null;
@@ -454,7 +456,7 @@ export interface DeliveryPayment {
   delivery_id: string;
   payment_option_id: string;
   payment_method: string;
-  amount: number;
+  amount: number | string;
   recorded_by: string;
   recorded_by_name?: string;
   recorded_at: string;
@@ -475,7 +477,7 @@ export interface DeliveryPaymentCorrection {
 
 export interface DeliveryPaymentHistory {
   payments: DeliveryPayment[];
-  total_amount: number;
+  total_amount: number | string;
 }
 
 export interface DeliveryPaymentSummaryEntry extends DeliveryPayment {
@@ -488,7 +490,7 @@ export interface DeliveryPaymentSummary {
   date: string;
   locations: string[];
   payments: DeliveryPaymentSummaryEntry[];
-  total_amount: number;
+  total_amount: number | string;
 }
 
 export type DeliveryActivityType = 'created' | 'claimed' | 'assigned' | 'reassigned' | 'delivered' | 'cancelled' | 'comment';

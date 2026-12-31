@@ -26,6 +26,7 @@ import type { DeliveryItem } from '@/lib/types';
 import { DeliveryLocationReporter } from './delivery-location-reporter';
 import { DeliveryNavigationActions } from './delivery-navigation-actions';
 import { formatDateOnly } from '@/lib/dateOnly';
+import { canSubmitDeliveryPayment, completeDeliveryPaymentIntent, deliveryPaymentIntentStorageKey, formatDeliveryPaymentAmount, formatDeliveryPaymentCents, inspectDeliveryPaymentIntentStorage, parseDeliveryPaymentAmount } from '@/lib/deliveryPaymentInput.mjs';
 
 interface DeliveryDetailsProps {
   deliveryId: string;
@@ -105,6 +106,8 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
   const [additionalItems, setAdditionalItems] = useState([{ product_id: '', quantity: 1 }]);
   const [paymentAmount, setPaymentAmount] = useState('');
   const [paymentOptionId, setPaymentOptionId] = useState('');
+  const [paymentIntentKey, setPaymentIntentKey] = useState<string | null>(null);
+  const [paymentIntentBlocked, setPaymentIntentBlocked] = useState(false);
   const [editingPaymentId, setEditingPaymentId] = useState<string | null>(null);
   const [editingPaymentAmount, setEditingPaymentAmount] = useState('');
   const [editingPaymentReason, setEditingPaymentReason] = useState('');
@@ -118,6 +121,21 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
       setCookingLocation(delivery.cooking_location ?? '');
     }
   }, [delivery]);
+
+  useEffect(() => {
+    if (!currentUserId || !deliveryId || typeof window === 'undefined') return;
+    const inspected = inspectDeliveryPaymentIntentStorage(window.localStorage, deliveryId, currentUserId);
+    if (inspected.status === 'blocked') {
+      setPaymentIntentBlocked(true);
+      return;
+    }
+    if (inspected.status === 'restore' && inspected.intents.length > 0) {
+      const intent = inspected.intents[0];
+      setPaymentIntentKey(intent.key);
+      setPaymentAmount(formatDeliveryPaymentCents(intent.amountCents) ?? '');
+      setPaymentOptionId(intent.paymentOptionId);
+    }
+  }, [currentUserId, deliveryId]);
 
   useEffect(() => {
     if (!returnableSchemes.length) return;
@@ -194,10 +212,14 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
   };
 
   const handleRecordPayment = () => {
-    const amount = Number(paymentAmount);
-    if (!paymentOptionId || !Number.isFinite(amount) || amount <= 0) return;
-    recordPaymentMutation.mutate({ deliveryId: delivery.delivery_id, amount, paymentOptionId }, {
-      onSuccess: () => { setPaymentAmount(''); setPaymentOptionId(''); },
+    const parsed = parseDeliveryPaymentAmount(paymentAmount);
+    if (!canSubmitDeliveryPayment(paymentIntentBlocked) || !paymentOptionId || !parsed) return;
+    const key = paymentIntentKey ?? crypto.randomUUID();
+    const intent = { key, deliveryId: delivery.delivery_id, actorUserId: currentUserId, amountCents: parsed.amountCents, amount: parsed.amount, paymentOptionId, storageKey: deliveryPaymentIntentStorageKey(currentUserId, delivery.delivery_id, key) };
+    setPaymentIntentKey(key);
+    window.localStorage.setItem(intent.storageKey, JSON.stringify(intent));
+    recordPaymentMutation.mutate({ deliveryId: delivery.delivery_id, amount: parsed.amount, paymentOptionId, idempotencyKey: key }, {
+      onSuccess: (result: any) => { completeDeliveryPaymentIntent(window.localStorage, intent, result.payment_id); setPaymentAmount(''); setPaymentOptionId(''); setPaymentIntentKey(null); },
     });
   };
 
@@ -275,15 +297,17 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Payments received</h2>
-            <p className="mt-1 text-sm text-slate-600">Total received: <span className="font-semibold">{Number(paymentsQuery.data?.total_amount ?? 0).toLocaleString()}</span></p>
+          <p className="mt-1 text-sm text-slate-600">Total received: <span className="font-semibold">{formatDeliveryPaymentAmount(String(paymentsQuery.data?.total_amount ?? 0)) ?? '0.00'}</span></p>
           </div>
         </div>
         {canRecordPayment ? (
           <div className="mt-4 grid gap-3 rounded-2xl border border-sidrah-100 bg-sidrah-50/40 p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end">
             <label className="text-sm font-semibold text-slate-900">Amount received<input type="number" min="0.01" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 font-normal" /></label>
             <label className="text-sm font-semibold text-slate-900">Payment method<select value={paymentOptionId} onChange={(event) => setPaymentOptionId(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 font-normal"><option value="">Select method</option>{(paymentOptionsQuery.data ?? []).map((option) => <option key={option.payment_option_id} value={option.payment_option_id}>{option.name}</option>)}</select></label>
-            <Button type="button" onClick={handleRecordPayment} disabled={!paymentAmount || !paymentOptionId || Number(paymentAmount) <= 0 || recordPaymentMutation.isPending}>{recordPaymentMutation.isPending ? 'Recording…' : 'Record payment'}</Button>
+            <Button type="button" onClick={handleRecordPayment} disabled={!canSubmitDeliveryPayment(paymentIntentBlocked) || !paymentAmount || !paymentOptionId || !parseDeliveryPaymentAmount(paymentAmount) || recordPaymentMutation.isPending}>{recordPaymentMutation.isPending ? 'Recording…' : 'Record payment'}</Button>
             {recordPaymentMutation.error ? <p className="text-sm text-rose-600 sm:col-span-3">{recordPaymentMutation.error.message}</p> : null}
+            {paymentIntentBlocked ? <p className="text-sm text-rose-600 sm:col-span-3">An earlier payment may have been recorded or could not be read safely. Refresh payment history before retrying.</p> : null}
+            {paymentIntentKey && recordPaymentMutation.error && !paymentIntentBlocked ? <button type="button" className="text-left text-sm font-semibold text-sidrah-700 underline sm:col-span-3" onClick={handleRecordPayment}>Retry this saved payment</button> : null}
           </div>
         ) : null}
         {paymentsQuery.isLoading ? <p className="mt-4 text-sm text-slate-500">Loading payment history…</p> : null}
@@ -294,11 +318,11 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
             const editing = editingPaymentId === payment.payment_id;
             const canEdit = isAdminRole(currentRole) && delivery.status === 'delivered';
             return <div key={payment.payment_id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-900">{Number(payment.amount).toLocaleString()} · {payment.payment_method}</span><span className="text-xs text-slate-500">{new Date(payment.recorded_at).toLocaleString()}</span></div>
+              <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-900">{formatDeliveryPaymentAmount(String(payment.amount)) ?? payment.amount} · {payment.payment_method}</span><span className="text-xs text-slate-500">{new Date(payment.recorded_at).toLocaleString()}</span></div>
               <p className="mt-1 text-slate-600">Recorded by {payment.recorded_by_name || 'Unknown user'}</p>
               {canEdit && !editing ? <Button type="button" variant="secondary" className="mt-3" onClick={() => { setEditingPaymentId(payment.payment_id); setEditingPaymentAmount(String(payment.amount)); setEditingPaymentReason(''); correctPaymentMutation.reset(); }}>Edit payment</Button> : null}
               {editing ? <div className="mt-3 space-y-3 rounded-2xl border border-amber-200 bg-amber-50 p-3">
-                <p className="text-xs text-amber-800">Original amount: <span className="font-semibold">{Number(payment.amount).toLocaleString()}</span></p>
+                <p className="text-xs text-amber-800">Original amount: <span className="font-semibold">{formatDeliveryPaymentAmount(String(payment.amount)) ?? payment.amount}</span></p>
                 <label className="block text-sm font-semibold text-slate-900">Corrected amount<input type="number" min="0" step="0.01" value={editingPaymentAmount} onChange={(event) => setEditingPaymentAmount(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 font-normal" /></label>
                 <label className="block text-sm font-semibold text-slate-900">Reason<textarea required maxLength={2000} rows={3} value={editingPaymentReason} onChange={(event) => setEditingPaymentReason(event.target.value)} className="mt-2 w-full rounded-2xl border border-slate-200 bg-white px-3 py-2 font-normal" /></label>
                 <div className="flex flex-wrap gap-2"><Button type="button" onClick={() => handleCorrectPayment(payment.payment_id)} disabled={correctPaymentMutation.isPending || !editingPaymentReason.trim()}>{correctPaymentMutation.isPending ? 'Saving...' : 'Confirm correction'}</Button><Button type="button" variant="secondary" onClick={() => { setEditingPaymentId(null); setEditingPaymentAmount(''); setEditingPaymentReason(''); }}>Cancel</Button></div>
@@ -307,7 +331,7 @@ export function DeliveryDetails({ deliveryId }: DeliveryDetailsProps) {
             </div>;
           })}
         </div>
-        <div className="mt-4 space-y-3">{(paymentsQuery.data?.payments ?? []).map((payment) => <div key={payment.payment_id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4 text-sm"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-900">{Number(payment.amount).toLocaleString()} · {payment.payment_method}</span><span className="text-xs text-slate-500">{new Date(payment.recorded_at).toLocaleString()}</span></div><p className="mt-1 text-slate-600">Recorded by {payment.recorded_by_name || 'Unknown user'}</p></div>)}</div>
+        <div className="mt-4 space-y-3">{(paymentsQuery.data?.payments ?? []).map((payment) => <div key={payment.payment_id} className="rounded-2xl border border-slate-100 bg-slate-50 p-4 text-sm"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-900">{formatDeliveryPaymentAmount(String(payment.amount)) ?? payment.amount} · {payment.payment_method}</span><span className="text-xs text-slate-500">{new Date(payment.recorded_at).toLocaleString()}</span></div><p className="mt-1 text-slate-600">Recorded by {payment.recorded_by_name || 'Unknown user'}</p></div>)}</div>
       </div>
 
       <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-soft">

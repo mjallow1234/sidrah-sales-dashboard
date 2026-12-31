@@ -135,6 +135,10 @@ export async function GET(request: NextRequest) {
         WHERE asm.movement_type = 'retrieval'
           AND asm.source_vendor_id = vendor_inventory.vendor_id
           AND asm.product_id = vendor_inventory.product_id
+          -- A visit reversal creates a retrieval movement to compensate the
+          -- original supply. The visit is already excluded from Product
+          -- Summary, so counting this movement would double-count the same
+          -- reversal. Ordinary retrievals remain effective here.
           AND NOT EXISTS (
             SELECT 1
             FROM visit_logs reversal_visit

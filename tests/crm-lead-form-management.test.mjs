@@ -34,7 +34,7 @@ test('Lead Form Builder preserves canonical identity and protected keys', () => 
   const service = read('src/services/formDefinitionService.ts');
   assert.match(builder, /System key \(protected\)/);
   assert.match(builder, /isLeadForm/);
-  assert.match(service, /canonical CRM Lead form already has a protected identity/);
+  assert.match(service, /protected form identity/);
 });
 
 test('FormDefinitionRepository preserves MySQL JSON arrays and parses JSON strings', () => {

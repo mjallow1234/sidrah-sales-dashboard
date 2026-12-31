@@ -16,5 +16,5 @@ export async function getVendorProductFinancials(vendorId: string) {
     authoritativeBalance: string | null;
     trackedNetBalance: string;
     reconciliationDifference: string | null;
-  } | null>;
+  }>;
 }

@@ -11,7 +11,7 @@ export function inspectSavedDeliveryPaymentIntents(
   completedIntentKeys: Set<string>,
   deliveryId: string,
   actorUserId: string,
-): { status: 'none' } | { status: 'blocked'; reason: 'multiple' | 'unreadable' | 'invalid' | 'other-user' | 'conflict' } | { status: 'restore'; intents: Array<{ key: string; deliveryId: string; actorUserId: string; amountCents: string; paymentOptionId: string; storageKey: string; legacyStorageKey?: string }> };
+): { status: 'none' } | { status: 'blocked'; reason: 'multiple' | 'unreadable' | 'invalid' | 'other-user' | 'conflict' } | { status: 'restore'; intents: Array<{ key: string; deliveryId: string; actorUserId: string; amountCents: string; amount: string; paymentOptionId: string; storageKey: string; legacyStorageKey?: string }> };
 export function inspectDeliveryPaymentIntentStorage(
   storage: { readonly length: number; key(index: number): string | null; getItem(key: string): string | null },
   deliveryId: string,

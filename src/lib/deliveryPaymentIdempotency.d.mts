@@ -10,6 +10,7 @@ export function runDeliveryPaymentIdempotentWrite<T>(input: {
   actorUserId: string;
   paymentOptionId: string;
   amount: number | string;
+  amountCents: number | string;
   idempotencyKey: string;
   fingerprint: string;
   paymentId: string;

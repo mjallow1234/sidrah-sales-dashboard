@@ -30,7 +30,7 @@ test('client identity fields cannot override the authenticated supply actor', ()
 
 test('selected sales representative remains a separate supply field', () => {
   const service = read('src/services/supplyService.ts');
-  assert.match(service, /sales_rep_id: salesRepId \?\? null/);
+  assert.match(service, /sales_rep_id: effectiveSalesRepId/);
   assert.match(service, /actor_sales_rep_id\?: string/);
   assert.doesNotMatch(service, /created_by: salesRepId/);
 });

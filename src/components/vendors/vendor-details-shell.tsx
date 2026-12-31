@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuthQuery, useDeleteVendorMutation, useTransactionsByVendorQuery, useVendorBalanceQuery, useVendorInventoryQuery, useVendorQuery, useProductsQuery, useAdminActivityQuery, useVendorProductFinancialsQuery, useStockRetrievalReversalPreviewQuery, useReverseStockRetrievalMutation, useCompensateStockRetrievalDispositionMutation } from '@/lib/hooks/queries';
 import { TransactionTable } from '@/components/vendors/transaction-table';
@@ -10,7 +10,7 @@ import { isAdminOrSupervisorRole, isAdminRole } from '@/lib/authorization';
 import { VendorLocationPanel } from '@/components/vendors/vendor-location-panel';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { getSafeReturnTo } from '@/lib/navigation/vendorNavigation';
-import { calculateVendorProductAccounts, mergeCompleteTrackedProductAccounts, transactionSuppliedQuantity } from '@/lib/reporting/vendorProductBalances';
+import { applyVendorProductAdjustments, calculateVendorProductAccounts, mergeCompleteTrackedProductAccounts, transactionSuppliedQuantity } from '@/lib/reporting/vendorProductBalances';
 import { cleanPhoneDisplay } from '@/lib/phoneNormalization';
 import { agentCanOperateVendor } from '@/services/vendorAccess';
 
@@ -23,19 +23,25 @@ function formatMoney(value: unknown): string {
   return Number.isFinite(amount) ? amount.toLocaleString(undefined, { maximumFractionDigits: 2 }) : 'Unavailable';
 }
 
-function formatProductSummaryBalance(value: number | null): string {
-  if (value === null) return 'Unavailable';
-  // Product Summary is a receivable display. Keep signed ledger and vendor
-  // balance values unchanged; only suppress a retrieval/reversal overrun here.
-  return `GMD ${Math.max(0, Number(value)).toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
-}
-
 function formatProductSummaryAmount(value: unknown): string {
   if (value === null || value === undefined || value === '') return 'Unavailable';
-  const amount = Number(value);
+  const amount = Number(value ?? 0);
   return Number.isFinite(amount)
     ? Math.max(0, amount).toLocaleString(undefined, { maximumFractionDigits: 2 })
     : 'Unavailable';
+}
+
+function formatProductSummaryBalance(value: number | null): string {
+  if (value === null) return 'Unavailable';
+  return `GMD ${formatProductSummaryAmount(value)}`;
+}
+
+function adjustmentValueLabel(adjustment: { correction_type: string; original_value: string; corrected_value: string; related_effects?: { original_value_status?: string } }, side: 'original' | 'corrected') {
+  const status = adjustment.related_effects?.original_value_status;
+  const unavailable = side === 'original'
+    ? status === 'missing_balance_record'
+    : adjustment.correction_type === 'reversal' && status === 'restored_missing_balance';
+  return unavailable ? 'Unavailable — no balance record' : `GMD ${side === 'original' ? adjustment.original_value : adjustment.corrected_value}`;
 }
 
 export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
@@ -47,10 +53,19 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const canEditVendor = isAdminOrSupervisorRole(session?.role);
   const canViewProductFinances = isAdminRole(session?.role);
   const canDeleteVendor = isAdminRole(session?.role);
+  const sameVendorId = (left: unknown, right: unknown) => String(left ?? '').toUpperCase() === String(right ?? '').toUpperCase();
   const deleteMutation = useDeleteVendorMutation();
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [reversalMovementId, setReversalMovementId] = useState<string | null>(null);
   const [reversalReason, setReversalReason] = useState('');
+  const [adjustmentHistory, setAdjustmentHistory] = useState<Array<{ adjustment_id: string; adjustment_reference: string; product_id?: string | null; field_name: string; original_value: string; corrected_value: string; adjustment_difference: string; reason: string; created_at: string; correction_type: string; related_effects?: { original_value_status?: string } }>>([]);
+  useEffect(() => {
+    if (!canDeleteVendor) return;
+    void fetch(`/api/vendor-adjustments?vendorId=${encodeURIComponent(vendorId)}`, { cache: 'no-store' })
+      .then((response) => response.ok ? response.json() : null)
+      .then((payload) => setAdjustmentHistory(payload?.data ?? []))
+      .catch(() => setAdjustmentHistory([]));
+  }, [canDeleteVendor, vendorId]);
   const reversalPreview = useStockRetrievalReversalPreviewQuery(reversalMovementId);
   const reversalMutation = useReverseStockRetrievalMutation();
   const dispositionCompensationMutation = useCompensateStockRetrievalDispositionMutation();
@@ -130,31 +145,28 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const showInventoryError = !vendorInventoryLoading && !!vendorInventoryError;
   const showEmptyInventory = !vendorInventoryLoading && !vendorInventoryError && !hasVendorInventory;
   const legacyProductAccounts = calculateVendorProductAccounts(transactions ?? [], vendorInventory ?? [], products ?? [])
-    .filter((account) => account.vendor_id === vendorId);
+    .filter((account) => sameVendorId(account.vendor_id, vendorId));
   const productTrackingReconciles = Boolean(
     productFinancials &&
     productFinancials.products.length > 0 &&
     Number(productFinancials.reconciliationDifference ?? NaN) === 0,
   );
-  const productAccounts = mergeCompleteTrackedProductAccounts(
+  const productNames = new Map((products ?? []).map((product) => [product.product_id, product.product_name]));
+  const productAccounts = applyVendorProductAdjustments(mergeCompleteTrackedProductAccounts(
     legacyProductAccounts,
     productFinancials?.products ?? [],
     productTrackingReconciles,
-  ).map((account) => ({
+  ), adjustmentHistory, productNames).map((account) => ({
     ...account,
     chargeable_value: account.expected_cash,
-    // Product Summary is a receivable view. Keep the signed calculation intact
-    // elsewhere, but do not present a retrieval/reversal overrun as money still
-    // owed. Genuine vendor credit remains visible in the authoritative balance.
     balance_remaining: account.balance_owed,
     verified_balance_remaining: account.verified_balance_owed ?? account.balance_owed,
   }));
+  const settledProductAccounts = productAccounts.filter((account) => !account.unresolved && account.balance_remaining !== null && account.balance_remaining <= 0.005);
+  const outstandingProductAccounts = productAccounts.filter((account) => account.unresolved || account.balance_remaining === null || account.balance_remaining > 0.005);
   const vendorCredit = vendorBalance?.balance_owed != null && vendorBalance.balance_owed < 0
     ? Math.abs(vendorBalance.balance_owed)
     : 0;
-
-  const settledProductAccounts = productAccounts.filter((account) => !account.unresolved && account.balance_remaining !== null && account.balance_remaining <= 0.005);
-  const outstandingProductAccounts = productAccounts.filter((account) => account.unresolved || account.balance_remaining === null || account.balance_remaining > 0.005);
   const verifiedProductOutstanding = productAccounts.reduce((sum, account) => {
     const balance = Number(account.verified_balance_remaining ?? 0);
     return sum + (balance > 0.005 ? balance : 0);
@@ -162,11 +174,13 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
   const authoritativeOutstanding = vendorBalance?.balance_owed != null && vendorBalance.balance_owed > 0.005
     ? Number(vendorBalance.balance_owed)
     : 0;
-  const unattributedOutstanding = Math.max(authoritativeOutstanding - verifiedProductOutstanding, 0);
+  const reconciliationDifference = authoritativeOutstanding - verifiedProductOutstanding;
+  const unattributedOutstanding = Math.max(reconciliationDifference, 0);
+  const productOutstandingExcess = Math.max(-reconciliationDifference, 0);
   const unresolvedHistoricalQuantity = productAccounts.reduce((sum, account) => sum + Number(account.unresolved_quantity ?? 0), 0);
   const unallocatedHistoricalPayments = Number(productFinancials?.unappliedAmount ?? 0);
   const hasProductReconciliation = vendorBalance?.balance_owed != null && (
-    vendorCredit > 0.005 || unattributedOutstanding > 0.005 || unresolvedHistoricalQuantity > 0 || unallocatedHistoricalPayments > 0.005
+    vendorCredit > 0.005 || unattributedOutstanding > 0.005 || productOutstandingExcess > 0.005 || unresolvedHistoricalQuantity > 0 || unallocatedHistoricalPayments > 0.005
   );
   const productNameCounts = new Map<string, number>();
   for (const account of productAccounts) {
@@ -181,9 +195,9 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
         {account.unresolved || (productNameCounts.get(account.product_name ?? account.product_id) ?? 0) > 1 ? ` · ${account.product_id} (historical record)` : ''}
       </p>
       <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
-        <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{Math.max(0, account.supplied_quantity)}</dd></div>
+        <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryAmount(account.supplied_quantity)}</dd></div>
         <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">{account.unresolved && Number(account.chargeable_value ?? 0) <= 0 ? 'Unavailable' : `GMD ${formatProductSummaryAmount(account.chargeable_value)}`}</dd></div>
-        <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {Math.max(0, account.cash_received).toLocaleString(undefined, { maximumFractionDigits: 2 })}</dd></div>
+        <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {formatProductSummaryAmount(account.cash_received)}</dd></div>
         <div><dt className="text-slate-500">Verified Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{account.verified_balance_remaining == null || (account.unresolved && Number(account.verified_balance_remaining) <= 0) ? 'Unavailable' : `GMD ${formatProductSummaryAmount(account.verified_balance_remaining)}`}</dd></div>
       </dl>
       {account.unresolved ? <p className="mt-3 text-xs text-amber-800">{Number(account.unresolved_quantity ?? 0).toLocaleString()} historical unit(s) have unresolved valuation. The amount above is the verified component only.</p> : null}
@@ -240,6 +254,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {canOperateVendor ? <Link href={`/visits?vendorId=${encodeURIComponent(vendor.vendor_id)}&returnTo=${encodeURIComponent(`${pathname}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`)}`} className="inline-flex rounded-3xl bg-sidrah-500 px-4 py-2 text-sm font-semibold text-white hover:bg-sidrah-600">Record Visit</Link> : null}
+              {canDeleteVendor ? <Link href={`/vendor-adjustments?vendorId=${encodeURIComponent(vendor.vendor_id)}`} className="inline-flex rounded-3xl border border-amber-300 px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-50">Adjust Records</Link> : null}
               {canEditVendor ? (
                 <Link
                   href={`/vendors/${vendor.vendor_id}/edit`}
@@ -266,8 +281,8 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             <div className="rounded-3xl bg-slate-50 p-4">
               <p className="text-sm text-slate-500">Balance owed</p>
               <p className="mt-2 text-2xl font-semibold text-slate-900">
-                {vendorBalance?.balance_owed === undefined || vendorBalance?.balance_owed === null ? (
-                  'GMD 0'
+                {!vendorBalance || vendorBalance.balance_exists === false ? (
+                  'Unavailable'
                 ) : vendorBalance.balance_owed > 0 ? (
                   `GMD ${vendorBalance.balance_owed.toLocaleString()} owed`
                 ) : vendorBalance.balance_owed < 0 ? (
@@ -310,7 +325,18 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
 
         <VendorLocationPanel vendorId={vendorId} canOperate={canOperateVendor} />
 
-        {canViewProductFinances && productFinancials ? <section className="rounded-3xl border border-sidrah-200 bg-white p-5 shadow-soft">
+        {canDeleteVendor ? <details className="rounded-3xl border border-amber-200 bg-white p-5 shadow-soft">
+          <summary className="cursor-pointer font-semibold text-slate-900">Adjustment History ({adjustmentHistory.length})</summary>
+          <div className="mt-4 space-y-3">
+            {adjustmentHistory.length ? adjustmentHistory.map((adjustment) => <div key={adjustment.adjustment_id} className="rounded-2xl border border-slate-200 p-3 text-sm">
+              <div className="flex flex-wrap justify-between gap-2 font-semibold"><span>{adjustment.adjustment_reference} · {adjustment.field_name}</span><span>{adjustment.correction_type === 'reversal' ? 'Reversal' : 'Correction'}</span></div>
+              <p className="mt-1 text-slate-600">{adjustmentValueLabel(adjustment, 'original')} → {adjustmentValueLabel(adjustment, 'corrected')} · Difference: GMD {adjustment.adjustment_difference} · {new Date(adjustment.created_at).toLocaleString()}</p>
+              <p className="mt-1 text-slate-600">{adjustment.reason}</p>
+            </div>) : <p className="text-sm text-slate-600">No administrative adjustments recorded.</p>}
+          </div>
+        </details> : null}
+
+        {canViewProductFinances ? <section className="rounded-3xl border border-sidrah-200 bg-white p-5 shadow-soft">
           <div>
             <p className="text-sm uppercase tracking-[0.22em] text-sidrah-500">Product finances</p>
             <h2 className="mt-2 text-xl font-semibold text-slate-900">Tracked product obligations</h2>
@@ -372,10 +398,9 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
           </div>
           {vendorCredit > 0 ? (
             <p className="mt-4 rounded-2xl bg-emerald-50 p-3 text-sm text-emerald-800">
-              Vendor credit: <span className="font-semibold">GMD {vendorCredit.toLocaleString(undefined, { maximumFractionDigits: 2 })}</span>. This credit is separate from product balances.
+              Vendor credit: <span className="font-semibold">GMD {formatProductSummaryAmount(vendorCredit)}</span>. This credit is separate from product balances.
             </p>
           ) : null}
-
           {hasProductReconciliation ? (
             <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
               <p className="font-semibold">Financial reconciliation</p>
@@ -383,10 +408,12 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
                 <div className="flex justify-between gap-3"><dt>Overall vendor balance</dt><dd className="font-semibold">{vendorCredit > 0 ? `GMD ${formatProductSummaryAmount(vendorCredit)} credit` : `GMD ${formatProductSummaryAmount(authoritativeOutstanding)}`}</dd></div>
                 <div className="flex justify-between gap-3"><dt>Verified product outstanding</dt><dd className="font-semibold">GMD {formatProductSummaryAmount(verifiedProductOutstanding)}</dd></div>
                 {unattributedOutstanding > 0.005 ? <div className="flex justify-between gap-3"><dt>Outstanding not attributed to a product</dt><dd className="font-semibold">GMD {formatProductSummaryAmount(unattributedOutstanding)}</dd></div> : null}
+                {productOutstandingExcess > 0.005 ? <div className="flex justify-between gap-3"><dt>Product outstanding above overall balance</dt><dd className="font-semibold">GMD {formatProductSummaryAmount(productOutstandingExcess)}</dd></div> : null}
                 {unallocatedHistoricalPayments > 0.005 ? <div className="flex justify-between gap-3"><dt>Unallocated historical payments</dt><dd className="font-semibold">GMD {formatProductSummaryAmount(unallocatedHistoricalPayments)}</dd></div> : null}
                 {unresolvedHistoricalQuantity > 0 ? <div className="flex justify-between gap-3"><dt>Unresolved historical quantity</dt><dd className="font-semibold">{unresolvedHistoricalQuantity.toLocaleString()} units</dd></div> : null}
               </dl>
               {unattributedOutstanding > 0.005 ? <p className="mt-3 text-xs text-amber-800">This difference is not an automatic product allocation. Historical or movement records require review.</p> : null}
+              {productOutstandingExcess > 0.005 ? <p className="mt-3 text-xs text-amber-800">Product-level corrections exceed the authoritative vendor balance by this amount. Review the adjustment history; no automatic balance change was applied.</p> : null}
             </div>
           ) : null}
 
@@ -422,7 +449,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
                   </details>
                 ) : null}
                 {outstandingProductAccounts.length === 0 ? (
-                  <p className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">No outstanding product balances.</p>
+                  <p className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-600">{authoritativeOutstanding > 0.005 ? 'No outstanding product balances are currently attributed to products; the overall vendor balance above remains outstanding.' : 'No outstanding product balances.'}</p>
                 ) : null}
               </>
             ) : (
@@ -476,9 +503,9 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
                           </div>
                           <p className="mt-3 text-sm text-slate-700">
                             {movement.action_type === 'transfer' ? (
-                              movement.source_vendor_id === vendorId ? (
+                              sameVendorId(movement.source_vendor_id, vendorId) ? (
                                 <>To {movement.destination_vendor_name ?? 'destination not recorded'}</>
-                              ) : movement.destination_vendor_id === vendorId ? (
+                              ) : sameVendorId(movement.destination_vendor_id, vendorId) ? (
                                 <>From {movement.source_vendor_name ?? 'source not recorded'}</>
                               ) : (
                                 'Transfer destination/source not recorded'

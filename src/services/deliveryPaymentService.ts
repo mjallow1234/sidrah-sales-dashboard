@@ -3,10 +3,22 @@ import { getPool, transaction } from '@/lib/db';
 import type { DeliveryPaymentCorrection, DeliveryPaymentHistory, DeliveryPaymentOption, DeliveryPaymentSummary } from '@/lib/types';
 import { DeliveryPaymentRepository } from '@/repositories/DeliveryPaymentRepository';
 import { NotFoundError } from '@/repositories/errors';
+import { createDeliveryPaymentFingerprint, normalizeDeliveryPaymentIdempotencyKey, runDeliveryPaymentIdempotentWrite } from '@/lib/deliveryPaymentIdempotency.mjs';
+import { parseDeliveryPaymentAmount } from '@/lib/deliveryPaymentInput.mjs';
 
 export class DeliveryPaymentHttpError extends Error {
   public readonly status: number;
   constructor(status: number, message: string) { super(message); this.status = status; }
+}
+
+export class DeliveryPaymentIdempotencyError extends DeliveryPaymentHttpError {
+  public readonly code = 'IDEMPOTENCY_KEY_REUSED';
+  constructor(status: number, message: string) { super(status, message); }
+}
+
+export class DeliveryPaymentOutcomeUnknownError extends DeliveryPaymentHttpError {
+  public readonly code = 'PAYMENT_OUTCOME_UNKNOWN';
+  constructor() { super(503, 'We could not confirm whether this payment completed. Retry only with the same Idempotency-Key and unchanged payment details.'); }
 }
 
 function buildId(prefix = 'DPM'): string { return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 20)}`; }
@@ -58,18 +70,31 @@ export async function getDeliveryPaymentSummary(dateValue?: unknown, location?: 
   return new DeliveryPaymentRepository(getPool()).listSummary(date, locationValue || undefined, searchValue || undefined);
 }
 
-export async function recordDeliveryPayment(deliveryId: string, value: unknown, paymentOptionId: unknown, actorUserId: string): Promise<DeliveryPaymentHistory> {
-  const amount = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(amount) || amount <= 0) throw new DeliveryPaymentHttpError(400, 'Amount received must be greater than zero.');
-  if (Math.round(amount * 100) !== amount * 100) throw new DeliveryPaymentHttpError(400, 'Amount received can have at most two decimal places.');
+export async function recordDeliveryPayment(deliveryId: string, value: unknown, paymentOptionId: unknown, actorUserId: string, rawIdempotencyKey: unknown): Promise<DeliveryPaymentHistory & { payment_id?: string; idempotency_key?: string; replayed?: boolean }> {
+  const normalizedPayment = parseDeliveryPaymentAmount(value);
+  if (!normalizedPayment) throw new DeliveryPaymentHttpError(400, 'Amount received must be greater than zero and have at most two decimal places.');
+  const amount = Number(normalizedPayment.amount);
   if (typeof paymentOptionId !== 'string' || !paymentOptionId.trim()) throw new DeliveryPaymentHttpError(400, 'Payment method is required.');
+  const idempotencyKey = normalizeDeliveryPaymentIdempotencyKey(rawIdempotencyKey);
+  if (!idempotencyKey) throw new DeliveryPaymentHttpError(400, 'A valid Idempotency-Key is required.');
+  const amountCents = normalizedPayment.amountCents;
+  const fingerprint = createDeliveryPaymentFingerprint({ deliveryId, actorUserId, amountCents, paymentOptionId: paymentOptionId.trim() });
   try {
-    return await transaction(async (connection) => {
-      const repository = new DeliveryPaymentRepository(connection);
-      await repository.ensureDelivery(deliveryId);
-      const option = await repository.findActiveOption(paymentOptionId.trim());
-      await repository.createPayment({ payment_id: buildId(), delivery_id: deliveryId, payment_option_id: option.payment_option_id, payment_method: option.name, amount, recorded_by: actorUserId });
-      return repository.listPayments(deliveryId);
+    return await runDeliveryPaymentIdempotentWrite({
+      deliveryId,
+      actorUserId,
+      paymentOptionId: paymentOptionId.trim(),
+      amount,
+      amountCents,
+      idempotencyKey,
+      fingerprint,
+      paymentId: buildId(),
+      transaction,
+      createRepository: (connection: any) => new DeliveryPaymentRepository(connection),
+      createFreshRepository: () => new DeliveryPaymentRepository(getPool()),
+      onMismatch: () => new DeliveryPaymentIdempotencyError(409, 'This Idempotency-Key was already used with different payment details.'),
+      onOutcomeUnknown: () => new DeliveryPaymentOutcomeUnknownError(),
+      mismatchErrorClass: DeliveryPaymentIdempotencyError,
     });
   } catch (error: unknown) {
     if (error instanceof DeliveryPaymentHttpError) throw error;

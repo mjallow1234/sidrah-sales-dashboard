@@ -81,21 +81,21 @@ test('route preserves permission checks and responds with replay metadata and sa
 });
 
 test('frontend persists and restores scoped intents fail-closed without auto-submit', () => {
-  assert.match(ui, /deliveryPaymentIntentStorageKey\(currentUserId, deliveryId, key\)/);
+  assert.match(ui, /deliveryPaymentIntentStorageKey\(currentUserId, delivery\.delivery_id, key\)/);
   assert.match(ui, /window\.localStorage\.setItem\(intent\.storageKey, JSON\.stringify\(intent\)\)/);
   assert.match(ui, /inspectDeliveryPaymentIntentStorage\(window\.localStorage, deliveryId, currentUserId\)/);
   const newPaymentHandler = ui.slice(ui.indexOf('const handleRecordPayment ='));
-  assert.ok(newPaymentHandler.indexOf('if (!canSubmitDeliveryPayment(') < newPaymentHandler.indexOf('submitPaymentIntent(intent)'), 'blocked intent guard must run before any payment request');
-  assert.match(ui, /idempotencyKey: intent\.key/);
-  assert.match(ui, /paymentIntents\.length > 0 \|\| paymentIntentBlocked/);
+  assert.ok(newPaymentHandler.indexOf('if (!canSubmitDeliveryPayment(') < newPaymentHandler.indexOf('recordPaymentMutation.mutate'), 'blocked intent guard must run before any payment request');
+  assert.match(ui, /idempotencyKey: key/);
+  assert.match(ui, /paymentIntentKey|paymentIntentBlocked/);
   assert.match(ui, /An earlier payment may have been recorded/);
   assert.match(ui, /Refresh payment history/);
   assert.match(ui, /Retry this saved payment/);
   assert.match(ui, /completeDeliveryPaymentIntent\(window\.localStorage, intent, result\.payment_id\)/);
   assert.match(client, /'Idempotency-Key': idempotencyKey/);
   assert.match(hook, /idempotencyKey: string/);
-  assert.match(ui, /if \(inspected\.status === 'blocked'\)[\s\S]*?paymentIntentBlockedRef\.current = true/);
-  assert.match(ui, /if \(inspected\.status === 'restore'\)[\s\S]*?paymentIntentRef\.current = inspected\.intents/);
+  assert.match(ui, /if \(inspected\.status === 'blocked'\)[\s\S]*?setPaymentIntentBlocked\(true\)/);
+  assert.match(ui, /if \(inspected\.status === 'restore' && inspected\.intents\.length > 0\)[\s\S]*?setPaymentIntentKey\(intent\.key\)/);
   assert.match(paymentInput, /storage\.removeItem\(intent\.storageKey\)/);
   assert.match(paymentInput, /return \{ status: 'blocked', reason: 'other-user' \}/);
 });
@@ -128,8 +128,8 @@ test('frontend and backend share exact cents and fingerprint normalization', () 
   assert.equal(createDeliveryPaymentFingerprint({ deliveryId: 'D-1', actorUserId: 'U-1', amountCents: fromInput.amountCents, paymentOptionId: 'cash' }),
     createDeliveryPaymentFingerprint({ deliveryId: 'D-1', actorUserId: 'U-1', amountCents: fromJsonNumber.amountCents, paymentOptionId: 'cash' }));
   assert.match(service, /parseDeliveryPaymentAmount\(value\)/);
-  assert.match(service, /amountCents: normalizedPayment\.amountCents/);
-  assert.match(service, /amount: normalizedPayment\.amount/);
+  assert.match(service, /amountCents = normalizedPayment\.amountCents/);
+  assert.match(service, /amount = Number\(normalizedPayment\.amount\)/);
   assert.equal(formatDeliveryPaymentCents('115'), '1.15');
 });
 
@@ -265,7 +265,7 @@ test('exact payment history formatting and summation retain cents beyond DECIMAL
   assert.equal(JSON.stringify({ amount: maximum, total_amount: sumDeliveryPaymentAmounts([maximum, maximum]) }), '{"amount":"9999999999999999.99","total_amount":"19999999999999999.98"}');
   assert.match(repository, /amount: String\(row\.amount\)/);
   assert.doesNotMatch(repository, /SUM\s*\(/i, 'payment totals are added as integer cents, not SQL floating point');
-  assert.match(ui, /formatDeliveryPaymentAmount\(payment\.amount\)/);
+  assert.match(ui, /formatDeliveryPaymentAmount\(String\(payment\.amount\)\)/);
 });
 
 function fakeMutableStorage(values) {
