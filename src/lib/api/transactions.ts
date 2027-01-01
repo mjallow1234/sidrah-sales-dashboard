@@ -25,6 +25,7 @@ function mapVisitLogToTransaction(log: any): Transaction {
     updated_by_identity_key: log.updated_by_identity_key,
     opening_stock: Number(log.opening_stock) || 0,
     stock_added: Number(log.stock_added) || 0,
+    restock_date: Number(log.stock_added) > 0 ? log.date : undefined,
     restock_lines: Array.isArray(log.restock_lines) ? log.restock_lines : [],
     payment_allocations: Array.isArray(log.payment_allocations) ? log.payment_allocations : [],
     payment_source_recorded: Boolean(log.payment_source_recorded),
@@ -112,6 +113,7 @@ export async function getVisitPaymentContext(vendorId: string) {
   const result = await fetchJson(`/api/visit/payment-context?vendorId=${encodeURIComponent(vendorId)}`);
   return result.data as {
     products: Array<{ product_id: string; product_name: string; outstanding_value: string; allocated_payments: string }>;
+    product_balances: Array<{ product_id: string; product_name: string; outstanding_value: string }>;
     unapplied_amount: string;
     authoritative_balance: string | null;
     historical_debt_outstanding: string;
@@ -123,12 +125,13 @@ export async function getVisitPaymentContext(vendorId: string) {
 
 export async function createVisit(payload: {
   vendor_id: string;
-  product_id: string;
+  product_id?: string | null;
   sales_rep_id?: string | null;
   stock_added: number;
   cash_collected: number;
   cash_collector_user_id?: string | null;
   cash_collection_date?: string | null;
+  restock_date?: string | null;
   unit_price: number;
   payment_method: string;
   payment_reference?: string;

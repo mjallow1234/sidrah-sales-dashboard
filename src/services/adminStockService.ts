@@ -12,6 +12,7 @@ import { ConflictError, NotFoundError, ServiceError, ValidationError } from './e
 import { lockReturnableSourceGate, lockVisitReversalAccounts, recordVisitReversal } from '@/services/returnableItemsService';
 import { ProductFinancialTrackingRepository } from '@/repositories/ProductFinancialTrackingRepository';
 import { recordStockMovementObligations, reverseProductObligationsForVisit, reverseProductPaymentsForVisit } from '@/services/productFinancialTrackingService';
+import { reverseHistoricalProductPaymentsForVisit } from '@/services/vendorReconciliationService';
 
 function generateId(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
@@ -319,6 +320,7 @@ export async function reverseVisit(payload: ReverseVisitPayload, actor: ReverseV
     );
     await recordVisitReversal(connection, { visitId, actorUserId: actor.userId, reason, occurredAt: now });
     await reverseProductPaymentsForVisit(connection, { visitId, operationId, actorUserId: actor.userId, reason });
+    await reverseHistoricalProductPaymentsForVisit(connection, { visitId, operationId, actorUserId: actor.userId, reason });
     await reverseProductObligationsForVisit(connection, { visitId, operationId, actorUserId: actor.userId, reason });
 
     if (suppliedQuantity > 0) {

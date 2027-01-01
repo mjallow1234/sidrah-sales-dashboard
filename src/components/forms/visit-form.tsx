@@ -16,12 +16,12 @@ function getUtcDateOffset(offsetDays: number): string {
 
 const visitSchema = z.object({
   vendor_id: z.string().min(1, 'Vendor is required'),
-  product_id: z.string().min(1, 'Product is required'),
+  product_id: z.string().optional(),
   sales_rep_id: z.string().optional(),
   unit_price: z.number().min(0, 'Unit price must be 0 or more'),
   payment_method: z.string().min(1, 'Payment method is required'),
   cash_collected: z.number().min(0, 'Cash collected must be 0 or more'),
-  cash_collection_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Cash collection date is invalid'),
+  cash_collection_date: z.string().optional(),
   stock_added: z.number().min(0, 'Stock added must be 0 or more'),
   notes: z.string().max(200).optional(),
 });
@@ -66,12 +66,14 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
   const openingStock = visitDraft.product_id ? selectedVendorInventory?.current_stock ?? 0 : vendorInventoryRecords.reduce((sum, record) => sum + Number(record.current_stock ?? 0), 0);
   const paymentProducts = paymentContextQuery.data?.products ?? [];
   const hasVendorInventory = vendorInventoryRecords.length > 0;
-  const canRecordVisit = hasVendorInventory || paymentProducts.length > 0 || Boolean(visitDraft.restock_products?.length);
+  const historicalDebtOutstanding = Number(paymentContextQuery.data?.historical_debt_outstanding ?? 0);
+  const canRecordVisit = hasVendorInventory || paymentProducts.length > 0 || historicalDebtOutstanding > 0 || Boolean(visitDraft.restock_products?.length);
   const { mutate, status, isSuccess, isPending } = useCreateVisitMutation();
   const isError = status === 'error';
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [previewDraft, setPreviewDraft] = useState<Parameters<typeof mutate>['0'] | null>(null);
   const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const [allowGeneralPayment, setAllowGeneralPayment] = useState(false);
 
   const products = productQuery.data ?? [];
   const salesReps: SalesRep[] = Array.isArray(salesRepsQuery.data)
@@ -85,10 +87,20 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
   const selectedSalesRep = salesReps.find((salesRep) => salesRep.sales_rep_id === visitDraft.sales_rep_id);
   const cashCollectors = paymentContextQuery.data?.cash_collectors ?? [];
   const selectedCashCollector = cashCollectors.find((collector) => collector.user_id === visitDraft.cash_collector_user_id);
+  const selectedPaymentProduct = paymentProducts.find((product) => product.product_id === visitDraft.product_id);
+  const selectedProductBalance = (paymentContextQuery.data?.product_balances ?? []).find((product) => product.product_id === visitDraft.product_id);
+  const selectedOutstandingValue = selectedPaymentProduct ? Number(selectedPaymentProduct.outstanding_value) : null;
+  const productCashEligible = Boolean(
+    visitDraft.product_id
+      && selectedPaymentProduct
+      && Number.isFinite(selectedOutstandingValue)
+      && (selectedOutstandingValue ?? 0) > 0,
+  );
+  const generalPaymentEligible = !visitDraft.product_id && allowGeneralPayment && historicalDebtOutstanding > 0;
+  const cashCollectionEnabled = !paymentContextQuery.isLoading && (productCashEligible || generalPaymentEligible);
   const explicitAllocations = (visitDraft.payment_allocations ?? []).filter((allocation) => Number(allocation.amount) > 0);
   const allocatedTotal = explicitAllocations.reduce((sum, allocation) => sum + Number(allocation.amount), 0);
   const unappliedPreview = Math.max(0, Number(visitDraft.cash_collected || 0) - allocatedTotal);
-  const historicalDebtOutstanding = Number(paymentContextQuery.data?.historical_debt_outstanding ?? 0);
   const historicalDebtPortionPreview = Math.min(Number(visitDraft.cash_collected || 0), Math.max(0, historicalDebtOutstanding));
   const trackedDebtPortionPreview = Math.max(0, Number(visitDraft.cash_collected || 0) - historicalDebtPortionPreview);
   const restockRows = visitDraft.restock_products ?? [];
@@ -99,6 +111,15 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
     return sum + Math.max(0, Number(row.quantity || 0) - Number(row.free_quantity || 0)) * Number(product?.default_unit_price ?? 0);
   }, 0);
   const canAuthorizeFreeStock = authData?.valid && (authData.role === 'admin' || authData.role === 'supervisor' || authData.role === 'super_admin');
+
+  useEffect(() => {
+    setAllowGeneralPayment(false);
+    if (visitDraft.cash_collected !== 0 || (visitDraft.payment_allocations ?? []).length > 0 || previewDraft) {
+      setVisitDraft({ cash_collected: 0, cash_collection_date: '', payment_allocations: [] });
+      setPreviewDraft(null);
+      setIsPreviewOpen(false);
+    }
+  }, [visitDraft.vendor_id, visitDraft.product_id]);
 
   const selectedSalesRepName =
     selectedSalesRep?.name ??
@@ -167,8 +188,28 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
       setErrorMessage('Select a sales representative before submitting this visit.');
       return;
     }
+    if (restockRows.length > 0 && !visitDraft.restock_date) {
+      setErrorMessage('Restock Date is required when restocking products.');
+      return;
+    }
+    if (visitDraft.restock_date && visitDraft.restock_date > getUtcDateOffset(0)) {
+      setErrorMessage('Restock Date cannot be in the future.');
+      return;
+    }
+    if (visitDraft.cash_collected > 0 && !visitDraft.cash_collection_date) {
+      setErrorMessage('Date Cash Was Collected is required for a positive cash collection.');
+      return;
+    }
+    if (visitDraft.cash_collection_date && visitDraft.cash_collection_date > getUtcDateOffset(0)) {
+      setErrorMessage('Date Cash Was Collected cannot be in the future.');
+      return;
+    }
     if (visitDraft.cash_collected > 0 && !visitDraft.cash_collector_user_id) {
       setErrorMessage('Select the person who physically collected the cash.');
+      return;
+    }
+    if (visitDraft.cash_collected > 0 && !cashCollectionEnabled) {
+      setErrorMessage('Select a product with an outstanding balance to record a cash collection.');
       return;
     }
 
@@ -216,12 +257,13 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
 
     const draftPayload = {
       vendor_id: visitDraft.vendor_id,
-      product_id: visitDraft.product_id,
+      product_id: visitDraft.product_id || null,
       sales_rep_id: salesRepIdToSubmit,
       stock_added: totalRestockQuantity || visitDraft.stock_added,
       cash_collected: visitDraft.cash_collected,
       cash_collector_user_id: visitDraft.cash_collected > 0 ? visitDraft.cash_collector_user_id : null,
       cash_collection_date: visitDraft.cash_collected > 0 ? visitDraft.cash_collection_date : null,
+      restock_date: restockRows.length > 0 ? visitDraft.restock_date : null,
       unit_price: visitDraft.unit_price,
       payment_method: visitDraft.payment_method,
       payment_reference: visitDraft.payment_reference,
@@ -302,20 +344,6 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
               ))}
             </select>
           </label>
-          <label className="block text-sm text-slate-700">
-            Date Cash Was Collected
-            <input
-              type="date"
-              value={visitDraft.cash_collection_date}
-              onChange={(event) => setVisitDraft({ cash_collection_date: event.target.value })}
-              min={agentCashDateMin}
-              max={agentCashDateMax}
-              className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none"
-              disabled={visitDraft.cash_collected <= 0 || !canRecordVisit || !visitDraft.product_id}
-            />
-            <span className="mt-1 block text-xs text-slate-500">Use the date the cash was actually collected.</span>
-          </label>
-
           <div className="rounded-3xl bg-slate-50 p-4">
             <p className="text-sm text-slate-500">Current stock</p>
             <p className="mt-2 text-2xl font-semibold text-slate-900">{vendorInventoryQuery.isLoading ? '…' : openingStock}</p>
@@ -381,19 +409,19 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
 
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-sm text-slate-700">
-            Product
+            Product (optional for restock-only or general vendor payment)
             <select
               value={visitDraft.product_id}
               onChange={(event) => {
                 const selectedProductId = event.target.value;
                 const selectedProduct = products.find((product) => product.product_id === selectedProductId);
+                setAllowGeneralPayment(false);
                 setVisitDraft({
                   product_id: selectedProductId,
                   unit_price: selectedProduct?.default_unit_price ?? 0,
                 });
               }}
               className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none"
-              required
             >
               <option value="">Select a product</option>
               {products
@@ -405,6 +433,12 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
                 ))}
             </select>
           </label>
+          {!visitDraft.product_id && historicalDebtOutstanding > 0 ? (
+            <label className="mt-3 flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-3 text-sm text-slate-700 sm:col-span-2">
+              <input type="checkbox" checked={allowGeneralPayment} onChange={(event) => setAllowGeneralPayment(event.target.checked)} className="mt-1 h-4 w-4" />
+              <span><span className="font-semibold text-slate-900">General vendor payment</span><span className="mt-1 block text-xs text-slate-500">Use this explicit option for verified unattributed historical debt (GMD {historicalDebtOutstanding.toLocaleString()}).</span></span>
+            </label>
+          ) : null}
 
           <div className="rounded-3xl bg-slate-50 p-4">
             <p className="text-sm text-slate-500">Unit price</p>
@@ -417,6 +451,10 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
         <details className="rounded-3xl border border-slate-200 bg-slate-50 p-4" open={restockRows.length > 0}>
           <summary className="cursor-pointer list-none font-semibold text-slate-900">Restock Products</summary>
           <p className="mt-1 text-xs text-slate-600">Add one or more products to this visit. Existing company-stock availability is enforced by the standalone supply controls; unavailable figures are not shown as zero here.</p>
+          <label className="mt-3 block text-sm text-slate-700">Restock Date
+            <input type="date" value={visitDraft.restock_date} max={getUtcDateOffset(0)} onChange={(event) => setVisitDraft({ restock_date: event.target.value })} disabled={restockRows.length === 0} className="mt-1 w-full rounded-2xl border border-slate-200 bg-white px-3 py-3" />
+            <span className="mt-1 block text-xs text-slate-500">Applies to all products in this restock. The system recording timestamp remains separate.</span>
+          </label>
           <div className="mt-3 space-y-3">
             {restockRows.map((row, index) => {
               const rowProduct = products.find((product) => product.product_id === row.product_id);
@@ -456,8 +494,15 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
               value={visitDraft.cash_collected}
               onChange={(event) => setVisitDraft({ cash_collected: Number(event.target.value) })}
               className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none"
-              disabled={!canRecordVisit || !visitDraft.product_id}
+              disabled={!cashCollectionEnabled}
             />
+            {!cashCollectionEnabled ? <span className="mt-1 block text-xs text-slate-500">Select a product with an outstanding balance to record a cash collection.</span> : null}
+            {visitDraft.product_id ? <span className="mt-1 block text-xs text-slate-500">Remaining outstanding balance: {paymentContextQuery.isLoading ? 'Loading…' : selectedProductBalance ? `GMD ${Number(selectedProductBalance.outstanding_value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Unavailable'}</span> : null}
+          </label>
+          <label className="block text-sm text-slate-700">
+            Date Cash Was Collected
+            <input type="date" value={visitDraft.cash_collection_date} onChange={(event) => setVisitDraft({ cash_collection_date: event.target.value })} min={agentCashDateMin} max={agentCashDateMax || getUtcDateOffset(0)} disabled={visitDraft.cash_collected <= 0 || !cashCollectionEnabled} className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none" />
+            <span className="mt-1 block text-xs text-slate-500">Use the date the cash was actually collected.</span>
           </label>
           </div>
         </div>
@@ -526,7 +571,7 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
         <Button
           type="submit"
           className="w-full"
-          disabled={isPending || vendorInventoryQuery.isLoading || paymentContextQuery.isLoading || !visitDraft.vendor_id || !visitDraft.product_id || !canRecordVisit}
+          disabled={isPending || vendorInventoryQuery.isLoading || paymentContextQuery.isLoading || !visitDraft.vendor_id || !canRecordVisit}
         >
           {isPending ? 'Submitting…' : 'Preview Visit'}
         </Button>
@@ -561,8 +606,8 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
                   </div>
                   <div className="rounded-3xl border border-slate-200 bg-slate-50 p-4">
                     <div className="text-xs uppercase tracking-[0.24em] text-slate-500">Product</div>
-                    <div className="mt-2 font-semibold text-slate-900">{selectedProduct ? `${selectedProduct.product_name}` : previewDraft.product_id}</div>
-                    <div className="text-sm text-slate-600">{selectedProduct ? selectedProduct.sku : previewDraft.product_id}</div>
+                    <div className="mt-2 font-semibold text-slate-900">{selectedProduct ? `${selectedProduct.product_name}` : previewDraft.product_id || 'General vendor payment'}</div>
+                    <div className="text-sm text-slate-600">{selectedProduct ? selectedProduct.sku : 'No product attribution'}</div>
                   </div>
                   <div className="rounded-3xl border border-slate-200 bg-slate-50 p-4">
                     <div className="text-xs uppercase tracking-[0.24em] text-slate-500">Sales rep</div>
@@ -587,6 +632,10 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
                   <div className="rounded-3xl border border-slate-200 bg-slate-50 p-4 text-center">
                     <div className="text-xs uppercase tracking-[0.24em] text-slate-500">Cash collection date</div>
                     <div className="mt-2 text-sm font-semibold text-slate-900">{previewDraft.cash_collection_date || 'Not applicable'}</div>
+                  </div>
+                  <div className="rounded-3xl border border-slate-200 bg-slate-50 p-4 text-center">
+                    <div className="text-xs uppercase tracking-[0.24em] text-slate-500">Restock date</div>
+                    <div className="mt-2 text-sm font-semibold text-slate-900">{previewDraft.restock_date || 'Not applicable'}</div>
                   </div>
                 </div>
                 {(previewDraft.restock_products ?? []).length > 0 ? <div className="mt-6 rounded-3xl border border-slate-200 bg-slate-50 p-4"><div className="text-xs uppercase tracking-[0.24em] text-slate-500">Restock Products</div><div className="mt-3 space-y-2">{(previewDraft.restock_products ?? []).map((line) => { const product = products.find((item) => item.product_id === line.product_id); const chargeable = Math.max(0, Number(line.quantity || 0) - Number(line.free_quantity || 0)); return <div key={line.product_id} className="flex flex-wrap justify-between gap-2 rounded-2xl bg-white p-3 text-sm"><span className="font-semibold text-slate-900">{product?.product_name ?? line.product_id} · {line.quantity} units</span><span>Chargeable GMD {(chargeable * Number(product?.default_unit_price ?? 0)).toLocaleString()} · Free {Number(line.free_quantity || 0)}</span></div>; })}</div></div> : null}

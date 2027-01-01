@@ -22,6 +22,7 @@ interface VisitDraft {
   notes: string;
   payment_allocations: Array<{ product_id: string; amount: number }>;
   restock_products: RestockProductDraft[];
+  restock_date: string;
 }
 
 function getLocalDateString(): string {
@@ -58,6 +59,7 @@ export const useAppStore = create<AppState>((set) => ({
     notes: '',
     payment_allocations: [],
     restock_products: [],
+    restock_date: getLocalDateString(),
   },
   errorMessage: null,
   setSearchQuery: (query) => set({ searchQuery: query }),
@@ -79,6 +81,7 @@ export const useAppStore = create<AppState>((set) => ({
         notes: '',
         payment_allocations: [],
         restock_products: [],
+        restock_date: getLocalDateString(),
       },
     }),
   setErrorMessage: (message) => set({ errorMessage: message }),

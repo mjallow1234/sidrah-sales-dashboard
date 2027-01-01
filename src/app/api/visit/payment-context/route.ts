@@ -4,6 +4,7 @@ import { getVerifiedSession, unauthorizedResponse, forbiddenResponse } from '@/l
 import { isAgentRole, isAdminOrSupervisorRole } from '@/lib/authorization';
 import { assertAgentCanOperateVendor } from '@/services/vendorAccess';
 import { getProductFinancialSummary } from '@/services/productFinancialTrackingService';
+import { effectiveOutstandingTotal, getEffectiveProductBalances, unattributedHistoricalDebt } from '@/services/vendorProductReconciliationService';
 
 export async function GET(request: NextRequest) {
   const session = await getVerifiedSession(request);
@@ -20,19 +21,26 @@ export async function GET(request: NextRequest) {
     if (!vendors[0]) return NextResponse.json({ status: 'error', message: 'Vendor was not found.' }, { status: 404 });
     assertAgentCanOperateVendor({ actorRole: session.role, actorSalesRepId: session.sales_rep_id, vendorSalesRepId: vendors[0].sales_rep_id });
     const summary = await getProductFinancialSummary(connection, vendorId);
+    const effectiveProducts = await getEffectiveProductBalances(connection, vendorId, summary.products);
+    const productBalances = effectiveProducts.map((row) => ({
+      product_id: String(row.product_id),
+      product_name: String(row.product_name),
+      outstanding_value: String(row.outstanding_value ?? '0.00'),
+    }));
     const [collectorRows] = await connection.query<any[]>(`SELECT user_id, name, role FROM app_users
       WHERE status = 'active' AND role IN ('agent', 'delivery', 'foreman', 'supervisor', 'admin', 'super_admin') ORDER BY name ASC`);
     return NextResponse.json({ data: {
-      products: summary.products.filter((row) => Number(row.outstanding_value ?? 0) > 0).map((row) => ({
+      products: effectiveProducts.filter((row) => Number(row.outstanding_value ?? 0) > 0).map((row) => ({
         product_id: String(row.product_id),
         product_name: String(row.product_name),
         outstanding_value: String(row.outstanding_value ?? '0.00'),
         allocated_payments: String(row.allocated_payments ?? '0.00'),
       })),
+      product_balances: productBalances,
       unapplied_amount: summary.unappliedAmount,
       authoritative_balance: summary.authoritativeBalance,
-      historical_debt_outstanding: summary.historicalDebtOutstanding,
-      reconciliation_difference: summary.reconciliationDifference,
+      historical_debt_outstanding: unattributedHistoricalDebt(summary.authoritativeBalance, effectiveProducts),
+      reconciliation_difference: (Number(summary.authoritativeBalance ?? 0) - effectiveOutstandingTotal(effectiveProducts)).toFixed(2),
       accountable_agent: vendors[0].accountable_agent_user_id ? { user_id: String(vendors[0].accountable_agent_user_id), name: String(vendors[0].accountable_agent_name ?? vendors[0].accountable_agent_user_id) } : null,
       cash_collectors: collectorRows.map((row) => ({ user_id: String(row.user_id), name: String(row.name), role: String(row.role) })),
     } });

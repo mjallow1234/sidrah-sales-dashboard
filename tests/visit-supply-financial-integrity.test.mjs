@@ -67,7 +67,8 @@ test('Visit and Supply creation capture the locked product price and persist mat
   const supply = read('src/services/supplyService.ts');
   const product = read('src/services/productService.ts');
   assert.match(visit, /requiredText\(payload\.vendor_id, 'vendor_id'\)/);
-  assert.match(visit, /requiredText\(payload\.product_id, 'product_id'\)/);
+  assert.match(visit, /requestedProductId = typeof payload\.product_id === 'string'/);
+  assert.match(visit, /restock-only|general vendor payment|productId = requestedProductId/);
   assert.match(visit, /requiredText\(payload\.payment_method, 'payment_method'\)/);
   assert.match(visit, /nonNegativeInteger\(payload\.stock_added, 'stock_added'\)/);
   assert.match(visit, /nonNegativeMoney\(payload\.cash_collected, 'cash_collected'\)/);

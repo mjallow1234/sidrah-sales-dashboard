@@ -765,6 +765,7 @@ export interface Transaction {
     chargeable_value: string;
     unit_price: string;
   }>;
+  restock_date?: string;
   payment_allocations?: Array<{ product_id: string; amount: string }>;
   payment_source_recorded?: boolean;
   unit_price?: number;

@@ -16,7 +16,7 @@ test('agent UI bounds the date picker to UTC yesterday through today', () => {
   const form = read('src/components/forms/visit-form.tsx');
   assert.match(form, /const isAgent = authData\?\.valid && authData\.role === 'agent'/);
   assert.match(form, /min=\{agentCashDateMin\}/);
-  assert.match(form, /max=\{agentCashDateMax\}/);
+  assert.match(form, /max=\{agentCashDateMax \|\| getUtcDateOffset\(0\)\}/);
   assert.match(form, /getUtcDateOffset\(-1\)/);
   assert.match(form, /getUtcDateOffset\(0\)/);
 });
@@ -31,6 +31,6 @@ test('authenticated session identity and sales-rep ownership remain server enfor
 
 test('zero cash and omitted dates preserve existing behavior', () => {
   const service = read('src/services/visitService.ts');
-  assert.match(service, /cashCollected > 0\s*\?\s*validateDateOnly\(payload\.cash_collection_date \?\? nowDate/);
+  assert.match(service, /cashCollected > 0\s*\?\s*validateDateOnly\(payload\.cash_collection_date \?\? ''/);
   assert.match(service, /: null/);
 });

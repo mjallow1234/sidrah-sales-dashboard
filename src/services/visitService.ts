@@ -16,16 +16,19 @@ import { assertAgentCanOperateVendor } from '@/services/vendorAccess';
 import { captureProductObligation, recordProductPayment } from '@/services/productFinancialTrackingService';
 import { ProductFinancialTrackingRepository } from '@/repositories/ProductFinancialTrackingRepository';
 import { resolveCurrentAccountableAgent } from '@/services/vendorAccountabilityAssignment';
+import { applyHistoricalProductPayment } from '@/services/vendorReconciliationService';
+import { getEffectiveProductBalances } from '@/services/vendorProductReconciliationService';
 
 export interface CreateVisitPayload {
   vendor_id: string;
-  product_id: string;
+  product_id?: string | null;
   sales_rep_id?: string | null;
   stock_sold?: number;
   stock_added: number;
   cash_collected: number;
   cash_collector_user_id?: string | null;
   cash_collection_date?: string | null;
+  restock_date?: string | null;
   unit_price?: number;
   payment_method: string;
   payment_reference?: string;
@@ -183,7 +186,7 @@ async function applyAdditionalRestockLine(
 
 export async function createVisit(payload: CreateVisitPayload): Promise<VisitResult> {
   const vendorId = requiredText(payload.vendor_id, 'vendor_id');
-  const productId = requiredText(payload.product_id, 'product_id');
+  const requestedProductId = typeof payload.product_id === 'string' ? payload.product_id.trim() : '';
   const rawSalesRepId = payload.sales_rep_id;
   if (rawSalesRepId !== undefined && rawSalesRepId !== null && typeof rawSalesRepId !== 'string') {
     throw new HttpError(400, 'sales_rep_id must be a valid sales representative ID or be omitted.');
@@ -225,6 +228,7 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
   if (restockProducts.some((line) => line.free_quantity > line.quantity)) {
     throw new HttpError(400, 'Free quantity cannot exceed the restock quantity.');
   }
+  const productId = requestedProductId || restockProducts[0]?.product_id || null;
   const primaryRestockLine = restockProducts.find((line) => line.product_id === productId);
   if (restockProducts.length > 0) {
     stockAdded = primaryRestockLine?.quantity ?? 0;
@@ -247,8 +251,13 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
   let now = new Date();
   let nowDate = getDateString(now);
   const cashCollectionDate = cashCollected > 0
-    ? validateDateOnly(payload.cash_collection_date ?? nowDate, 'cash_collection_date')
+    ? validateDateOnly(payload.cash_collection_date ?? '', 'cash_collection_date')
     : null;
+  const restockDate = totalRestockQuantity > 0
+    ? validateDateOnly(payload.restock_date ?? '', 'restock_date')
+    : null;
+  if (cashCollectionDate && cashCollectionDate > nowDate) throw new HttpError(400, 'cash_collection_date cannot be in the future.');
+  if (restockDate && restockDate > nowDate) throw new HttpError(400, 'restock_date cannot be in the future.');
   if (cashCollectionDate && isAgentRole(payload.actor_role) && cashCollectionDate < getUtcDateOffset(now, -1)) {
     throw new HttpError(400, 'Agents may only record cash collected today or yesterday.');
   }
@@ -367,7 +376,7 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
         const freshVendorBalanceRepo = new VendorBalanceRepository(getPool());
 
         const existingVisit = await freshVisitRepo.findById(reservation.result_visit_id);
-        const inventoryRows = await freshInventoryRepo.search({ vendor_id: vendorId, product_id: productId });
+        const inventoryRows = productId ? await freshInventoryRepo.search({ vendor_id: vendorId, product_id: productId }) : [];
         const [vendorInventoryRows] = await getPool().execute<any[]>(
           'SELECT * FROM vendor_inventory WHERE vendor_id = ? AND product_id = ? LIMIT 1',
           [existingVisit.vendor_id, existingVisit.product_id],
@@ -427,7 +436,7 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       'SELECT product_id, default_unit_price FROM products WHERE product_id = ? FOR UPDATE',
       [productId]
     )) as [any[], unknown];
-    if (productRows.length === 0) {
+    if (productId && productRows.length === 0) {
       await journalRepo.create({
         transaction_id: transactionId,
         timestamp: nowDateTime,
@@ -445,9 +454,10 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       });
       throw new HttpError(400, 'Invalid product_id.');
     }
-    const unitPriceSnapshot = String(productRows[0].default_unit_price ?? '0.00');
+    const unitPriceSnapshot = String(productRows[0]?.default_unit_price ?? '0.00');
     const unitPrice = Number(unitPriceSnapshot) || 0;
-    const restockPrices = new Map<string, string>([[productId, unitPriceSnapshot]]);
+    const restockPrices = new Map<string, string>();
+    if (productId) restockPrices.set(productId, unitPriceSnapshot);
     for (const line of restockProducts) {
       if (restockPrices.has(line.product_id)) continue;
       const [rows] = (await connection.execute(
@@ -483,64 +493,37 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       }
     }
 
-    const [inventoryRows] = (await connection.execute(
-      'SELECT * FROM inventory WHERE vendor_id = ? AND product_id = ? LIMIT 1 FOR UPDATE',
-      [vendorId, productId]
-    )) as [Inventory[], unknown];
-    let inventoryRow = inventoryRows.length > 0 ? inventoryRows[0] : null;
-    let inventoryId = inventoryRow?.inventory_id;
-    let inventoryExisted = Boolean(inventoryRow);
-
-    const openingStock = inventoryRow ? Number(inventoryRow.current_stock) || 0 : 0;
-
-    const [vendorInventoryRows] = (await connection.execute(
-      'SELECT * FROM vendor_inventory WHERE vendor_id = ? AND product_id = ? LIMIT 1 FOR UPDATE',
-      [vendorId, productId]
-    )) as [VendorInventory[], unknown];
-    let vendorInventoryRow = vendorInventoryRows.length > 0 ? vendorInventoryRows[0] : null;
-
-    if (!vendorInventoryRow) {
-      try {
+    let inventoryRow: Inventory | null = null;
+    let vendorInventoryRow: VendorInventory | null = null;
+    let openingStock = 0;
+    let updatedInventory: Inventory | null = null;
+    let updatedVendorInventory: VendorInventory | null = null;
+    if (totalRestockQuantity > 0 && productId) {
+      const [inventoryRows] = (await connection.execute(
+        'SELECT * FROM inventory WHERE vendor_id = ? AND product_id = ? LIMIT 1 FOR UPDATE',
+        [vendorId, productId]
+      )) as [Inventory[], unknown];
+      inventoryRow = inventoryRows.length > 0 ? inventoryRows[0] : null;
+      openingStock = inventoryRow ? Number(inventoryRow.current_stock) || 0 : 0;
+      const [vendorInventoryRows] = (await connection.execute(
+        'SELECT * FROM vendor_inventory WHERE vendor_id = ? AND product_id = ? LIMIT 1 FOR UPDATE',
+        [vendorId, productId]
+      )) as [VendorInventory[], unknown];
+      vendorInventoryRow = vendorInventoryRows.length > 0 ? vendorInventoryRows[0] : null;
+      if (!vendorInventoryRow) {
         vendorInventoryRow = await vendorInventoryRepo.create({
-          vendor_inventory_id: generateId('VI'),
-          vendor_id: vendorId,
-          product_id: productId,
-          current_stock: openingStock,
-          total_stock_received: 0,
-          total_stock_sold: 0,
-          created_at: nowDate,
-          updated_at: nowDateTime,
+          vendor_inventory_id: generateId('VI'), vendor_id: vendorId, product_id: productId,
+          current_stock: openingStock, total_stock_received: 0, total_stock_sold: 0,
+          created_at: nowDate, updated_at: nowDateTime,
         });
-      } catch (error) {
-        if (isDuplicateEntry(error)) {
-          const [retryRows] = (await connection.execute(
-            'SELECT * FROM vendor_inventory WHERE vendor_id = ? AND product_id = ? LIMIT 1 FOR UPDATE',
-            [vendorId, productId]
-          )) as [VendorInventory[], unknown];
-          vendorInventoryRow = retryRows.length > 0 ? retryRows[0] : null;
-          if (!vendorInventoryRow) {
-            throw error;
-          }
-        } else {
-          throw error;
-        }
       }
-    }
-
-    if (!inventoryExisted) {
-      inventoryId = generateId('I');
-      await inventoryRepo.create({
-        inventory_id: inventoryId,
-        vendor_id: vendorId,
-        product_id: productId,
-        total_stock_supplied: 0,
-        total_stock_sold: 0,
-        current_stock: 0,
-        date_created: nowDate,
-        last_updated: nowDateTime,
-      });
-      inventoryRow = await inventoryRepo.findById(inventoryId);
-      inventoryExisted = true;
+      if (!inventoryRow) {
+        inventoryRow = await inventoryRepo.create({
+          inventory_id: generateId('I'), vendor_id: vendorId, product_id: productId,
+          total_stock_supplied: 0, total_stock_sold: 0, current_stock: 0,
+          date_created: nowDate, last_updated: nowDateTime,
+        });
+      }
     }
 
     // A visit no longer creates debt from a reported sale. If stock is added during
@@ -561,57 +544,36 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       [vendorId]
     )) as [VendorBalance[], unknown];
     const balanceRow = balanceRows.length > 0 ? balanceRows[0] : null;
-
-    await createJournalEntry('inventory_update', 'pending', false);
-    const updatedInventory = await inventoryRepo.update(inventoryRow!.inventory_id, {
-      total_stock_supplied: Number(inventoryRow!.total_stock_supplied) + stockAdded,
-      total_stock_sold: Number(inventoryRow!.total_stock_sold) + stockSold,
-      current_stock: closingStock,
-    });
-    await journalRepo.create({
-      transaction_id: transactionId,
-      timestamp: nowDateTime,
-      endpoint: '/visit',
-      stage: 'inventory_update',
-      status: 'success',
-      payload: {
-        ...payload,
-        client_transaction_id: clientTransactionId,
-      },
-      completed: false,
-      actor,
-      error_message: null,
-      duration_ms: 0,
-    });
-
-    await createJournalEntry('vendor_inventory_update', 'pending', false);
-    const newAverageUnitValue = computeWeightedAverageUnitValue(
-      Number(vendorInventoryRow.current_stock),
-      Number(vendorInventoryRow.average_unit_value) || 0,
-      stockAdded,
-      unitPrice,
+    const effectiveProductBalances = await getEffectiveProductBalances(connection, vendorId);
+    const selectedEffectiveProduct = productId ? effectiveProductBalances.find((row) => row.product_id === productId) : null;
+    if (cashCollected > 0 && productId && (!selectedEffectiveProduct || Number(selectedEffectiveProduct.outstanding_value) <= 0)) {
+      throw new HttpError(400, 'Cash collection requires a verified positive outstanding balance for the selected product.');
+    }
+    const historicalProductOnly = Boolean(
+      cashCollected > 0 && selectedEffectiveProduct &&
+      Number(selectedEffectiveProduct.outstanding_value) > 0 &&
+      Number(selectedEffectiveProduct.tracked_outstanding_value) <= 0 &&
+      Number(selectedEffectiveProduct.historical_adjustment_value) > 0,
     );
-    const updatedVendorInventory = await vendorInventoryRepo.update(vendorInventoryRow.vendor_inventory_id, {
-      current_stock: Number(vendorInventoryRow.current_stock) + stockAdded - stockSold,
-      total_stock_received: Number(vendorInventoryRow.total_stock_received) + stockAdded,
-      total_stock_sold: Number(vendorInventoryRow.total_stock_sold) + stockSold,
-      average_unit_value: newAverageUnitValue,
-    });
-    await journalRepo.create({
-      transaction_id: transactionId,
-      timestamp: nowDateTime,
-      endpoint: '/visit',
-      stage: 'vendor_inventory_update',
-      status: 'success',
-      payload: {
-        ...payload,
-        client_transaction_id: clientTransactionId,
-      },
-      completed: false,
-      actor,
-      error_message: null,
-      duration_ms: 0,
-    });
+
+    if (totalRestockQuantity > 0 && inventoryRow && vendorInventoryRow) {
+      await createJournalEntry('inventory_update', 'pending', false);
+      updatedInventory = await inventoryRepo.update(inventoryRow.inventory_id, {
+        total_stock_supplied: Number(inventoryRow.total_stock_supplied) + stockAdded,
+        total_stock_sold: Number(inventoryRow.total_stock_sold) + stockSold,
+        current_stock: closingStock,
+      });
+      await journalRepo.create({ transaction_id: transactionId, timestamp: nowDateTime, endpoint: '/visit', stage: 'inventory_update', status: 'success', payload: { ...payload, client_transaction_id: clientTransactionId }, completed: false, actor, error_message: null, duration_ms: 0 });
+      await createJournalEntry('vendor_inventory_update', 'pending', false);
+      const newAverageUnitValue = computeWeightedAverageUnitValue(Number(vendorInventoryRow.current_stock), Number(vendorInventoryRow.average_unit_value) || 0, stockAdded, unitPrice);
+      updatedVendorInventory = await vendorInventoryRepo.update(vendorInventoryRow.vendor_inventory_id, {
+        current_stock: Number(vendorInventoryRow.current_stock) + stockAdded - stockSold,
+        total_stock_received: Number(vendorInventoryRow.total_stock_received) + stockAdded,
+        total_stock_sold: Number(vendorInventoryRow.total_stock_sold) + stockSold,
+        average_unit_value: newAverageUnitValue,
+      });
+      await journalRepo.create({ transaction_id: transactionId, timestamp: nowDateTime, endpoint: '/visit', stage: 'vendor_inventory_update', status: 'success', payload: { ...payload, client_transaction_id: clientTransactionId }, completed: false, actor, error_message: null, duration_ms: 0 });
+    }
 
     for (const line of additionalRestockLines) {
       await applyAdditionalRestockLine(
@@ -668,7 +630,7 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
     const createdVisit = await visitRepo.create({
       visit_id: visitId,
       timestamp: nowDateTime,
-      date: nowDate,
+      date: restockDate ?? nowDate,
       vendor_id: vendorId,
       product_id: productId,
       sales_rep_id: salesRepId,
@@ -692,30 +654,22 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       updated_by: payload.actor_user_id,
     }) as unknown as Record<string, unknown>;
     const accountableAgentUserId = await resolveAccountableAgent(connection, vendorId);
-    await recordVisitObligations(connection, {
-      visitId,
-      vendorId,
-      productId,
-      quantity: stockAdded,
-      occurredAt: nowDateTime,
-      actorUserId: payload.actor_user_id ?? null,
-    });
-    await captureProductObligation(connection, {
-      operationId: `PRODUCT_OBLIGATION_VISIT_${visitId}`,
-      sourceType: 'visit',
-      sourceVisitId: visitId,
-      sourceReference: freeStockQuantity > 0 ? `free_stock:${primaryFreeStockReason}` : null,
-      vendorId,
-      productId,
-      suppliedQuantity: stockAdded,
-      freeQuantity: freeStockQuantity,
-      unitPrice: unitPriceSnapshot,
-      suppliedAt: nowDateTime,
-      accountableAgentUserId,
-      createdBy: payload.actor_user_id ?? null,
-      freeStockReason: freeStockQuantity > 0 ? primaryFreeStockReason : null,
-      freeStockAuthorized: freeStockQuantity > 0 ? primaryFreeStockAuthorized : false,
-    });
+    if (totalRestockQuantity > 0 && productId) {
+      await recordVisitObligations(connection, {
+        visitId, vendorId, productId, quantity: stockAdded,
+        occurredAt: nowDateTime, actorUserId: payload.actor_user_id ?? null,
+      });
+      await captureProductObligation(connection, {
+        operationId: `PRODUCT_OBLIGATION_VISIT_${visitId}`,
+        sourceType: 'visit', sourceVisitId: visitId,
+        sourceReference: freeStockQuantity > 0 ? `free_stock:${primaryFreeStockReason}` : null,
+        vendorId, productId, suppliedQuantity: stockAdded, freeQuantity: freeStockQuantity,
+        unitPrice: unitPriceSnapshot, suppliedAt: nowDateTime, accountableAgentUserId,
+        createdBy: payload.actor_user_id ?? null,
+        freeStockReason: freeStockQuantity > 0 ? primaryFreeStockReason : null,
+        freeStockAuthorized: freeStockQuantity > 0 ? primaryFreeStockAuthorized : false,
+      });
+    }
     for (const line of additionalRestockLines) {
       await captureProductObligation(connection, {
         operationId: `PRODUCT_OBLIGATION_VISIT_${visitId}:${line.product_id}`,
@@ -735,23 +689,47 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       });
     }
     if (cashCollected > 0) {
-      await recordProductPayment(connection, {
-        operationId: `PRODUCT_PAYMENT_VISIT_${visitId}`,
-        sourceVisitId: visitId,
-        vendorId,
-        amount: cashCollectedDecimal,
-        selectedProductId: productId,
-        paymentMethod,
-        paymentReference,
-        paidAt: nowDateTime,
-        accountableAgentUserId,
-        createdBy: payload.actor_user_id ?? null,
-        allocations: payload.payment_allocations?.map((allocation) => ({
-          productId: requiredText(allocation.product_id, 'payment_allocations.product_id'),
-          amount: nonNegativeMoney(allocation.amount, 'payment_allocations.amount'),
-        })),
-        authoritativeBalanceBeforePayment: balanceRow?.balance_owed == null ? null : String(balanceRow.balance_owed),
-      });
+      if (historicalProductOnly) {
+        const historicalPayment = await applyHistoricalProductPayment(connection, {
+          vendorId,
+          productId: productId!,
+          amount: cashCollectedDecimal,
+          operationId: `HISTORICAL_PRODUCT_PAYMENT:${visitId}`,
+          actorUserId: payload.actor_user_id ?? 'SYSTEM',
+        });
+        const remainingAmount = Number((cashCollected - Number(historicalPayment.applied)).toFixed(2));
+        if (remainingAmount > 0) {
+          const remainingAllocations = payload.payment_allocations?.map((allocation) => ({
+            productId: requiredText(allocation.product_id, 'payment_allocations.product_id'),
+            amount: Math.max(0, Number(nonNegativeMoney(allocation.amount, 'payment_allocations.amount')) - (allocation.product_id === productId ? Number(historicalPayment.applied) : 0)).toFixed(2),
+          })).filter((allocation) => Number(allocation.amount) > 0);
+          await recordProductPayment(connection, {
+            operationId: `PRODUCT_PAYMENT_VISIT_${visitId}:EXCESS`, sourceVisitId: visitId, vendorId,
+            amount: remainingAmount.toFixed(2), selectedProductId: productId, paymentMethod, paymentReference,
+            paidAt: nowDateTime, accountableAgentUserId, createdBy: payload.actor_user_id ?? null,
+            allocations: remainingAllocations,
+            authoritativeBalanceBeforePayment: balanceRow?.balance_owed == null ? null : String(balanceRow.balance_owed),
+          });
+        }
+      } else {
+        await recordProductPayment(connection, {
+          operationId: `PRODUCT_PAYMENT_VISIT_${visitId}`,
+          sourceVisitId: visitId,
+          vendorId,
+          amount: cashCollectedDecimal,
+          selectedProductId: productId,
+          paymentMethod,
+          paymentReference,
+          paidAt: nowDateTime,
+          accountableAgentUserId,
+          createdBy: payload.actor_user_id ?? null,
+          allocations: payload.payment_allocations?.map((allocation) => ({
+            productId: requiredText(allocation.product_id, 'payment_allocations.product_id'),
+            amount: nonNegativeMoney(allocation.amount, 'payment_allocations.amount'),
+          })),
+          authoritativeBalanceBeforePayment: balanceRow?.balance_owed == null ? null : String(balanceRow.balance_owed),
+        });
+      }
     }
     if (cashCollected > 0 && payload.actor_user_id) {
       await new AgentAccountabilityRepository(connection).createVisitCollection({

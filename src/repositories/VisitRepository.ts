@@ -8,7 +8,7 @@ export interface VisitLogRecord {
   timestamp: string;
   date: string;
   vendor_id: string;
-  product_id: string;
+  product_id: string | null;
   sales_rep_id: string | null;
   opening_stock: number;
   stock_sold: number;
@@ -40,7 +40,7 @@ export interface CreateVisitPayload {
   timestamp: string;
   date: string;
   vendor_id: string;
-  product_id: string;
+  product_id: string | null;
   sales_rep_id: string | null;
   opening_stock: number;
   stock_sold: number;
