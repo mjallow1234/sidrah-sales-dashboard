@@ -12,6 +12,10 @@ test('Record Visit uses effective historical and tracked product balances', () =
   assert.match(route, /unattributedHistoricalDebt/);
   assert.match(effective, /vendor_reconciliation_adjustments/);
   assert.match(effective, /outstanding_product_balance/);
+  assert.match(effective, /historicalProducts/);
+  assert.match(effective, /vendor_inventory/);
+  assert.match(effective, /admin_stock_retrieval_reversals/);
+  assert.match(effective, /trackedIds\.has\(productId\)/);
   assert.match(service, /Cash collection requires a verified positive outstanding balance/);
   assert.match(service, /applyHistoricalProductPayment/);
   assert.match(service, /remainingAmount/);
