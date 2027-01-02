@@ -6,6 +6,7 @@ export interface RestockProductDraft {
   quantity: number;
   free_quantity: number;
   free_reason: string;
+  cash_collected: number;
 }
 
 interface VisitDraft {

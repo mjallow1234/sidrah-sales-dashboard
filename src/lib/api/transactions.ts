@@ -140,7 +140,7 @@ export async function createVisit(payload: {
   longitude?: number;
   notes?: string;
   payment_allocations?: Array<{ product_id: string; amount: number }>;
-  restock_products?: Array<{ product_id: string; quantity: number; free_quantity?: number; free_reason?: string }>;
+  restock_products?: Array<{ product_id: string; quantity: number; free_quantity?: number; free_reason?: string; cash_collected?: number }>;
 }) {
   const result = await fetchJson('/api/visit', {
     method: 'POST',

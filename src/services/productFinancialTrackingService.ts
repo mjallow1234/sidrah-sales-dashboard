@@ -67,6 +67,7 @@ export interface PaymentInput {
   operationId: string; sourceVisitId?: string | null; vendorId: string; amount: string; selectedProductId?: string | null;
   paymentMethod: string; paymentReference?: string | null; paidAt?: string; accountableAgentUserId?: string | null; createdBy?: string | null;
   allocations?: Array<{ productId: string; amount: string }>;
+  automaticAllocations?: Array<{ productId: string; amount: string }>;
   authoritativeBalanceBeforePayment?: string | null;
 }
 
@@ -315,14 +316,24 @@ export async function recordProductPayment(connection: PoolConnection, input: Pa
       accountable_agent_user_id: input.accountableAgentUserId, created_by: input.createdBy,
     });
   }
+  const automaticRestockAllocation = Boolean(input.automaticAllocations?.length && !input.allocations?.length);
   const requested = input.allocations?.length
     ? input.allocations
-    : (input.selectedProductId && remaining > 0n ? [{ productId: input.selectedProductId, amount: money(remaining) }] : []);
-  if (requested.reduce((sum, item) => sum + cents(item.amount), 0n) > remaining) {
+    : input.automaticAllocations?.length
+      ? input.automaticAllocations
+      : (input.selectedProductId && remaining > 0n ? [{ productId: input.selectedProductId, amount: money(remaining) }] : []);
+  if (!automaticRestockAllocation && requested.reduce((sum, item) => sum + cents(item.amount), 0n) > remaining) {
     throw new Error(`Only GMD ${money(remaining)} remains after historical debt priority allocation.`);
   }
   for (const request of requested) {
-    const requestedAmount = cents(request.amount); if (requestedAmount <= 0n || requestedAmount > remaining) throw new Error('Payment allocation exceeds the remaining payment amount.');
+    const requestedAmount = automaticRestockAllocation
+      ? (cents(request.amount) < remaining ? cents(request.amount) : remaining)
+      : cents(request.amount);
+    if (requestedAmount <= 0n) {
+      if (automaticRestockAllocation) continue;
+      throw new Error('Payment allocation exceeds the remaining payment amount.');
+    }
+    if (requestedAmount > remaining) throw new Error('Payment allocation exceeds the remaining payment amount.');
     const obligations = await repo.findEligibleObligations(input.vendorId, request.productId, true);
     let segmentRemaining = requestedAmount;
     for (const obligation of obligations) {
@@ -330,7 +341,7 @@ export async function recordProductPayment(connection: PoolConnection, input: Pa
       const outstanding = cents(obligation.original_chargeable_value) - cents(obligation.allocated_amount ?? '0') - cents(obligation.removed_value ?? '0');
       if (outstanding <= 0n) continue;
       const applied = outstanding < segmentRemaining ? outstanding : segmentRemaining;
-      const allocation = { allocation_entry_id: id('PAE'), payment_id: paymentId, obligation_id: obligation.obligation_id, amount: money(applied), allocation_method: input.allocations?.length ? 'explicit' : 'single_outstanding', operation_id: `${input.operationId}:${results.length}`, accountable_agent_user_id: input.accountableAgentUserId, created_by: input.createdBy };
+      const allocation = { allocation_entry_id: id('PAE'), payment_id: paymentId, obligation_id: obligation.obligation_id, amount: money(applied), allocation_method: input.allocations?.length || automaticRestockAllocation ? 'explicit' : 'single_outstanding', operation_id: `${input.operationId}:${results.length}`, accountable_agent_user_id: input.accountableAgentUserId, created_by: input.createdBy };
       await repo.insertAllocation(allocation); results.push(allocation); segmentRemaining -= applied; remaining -= applied;
     }
   }

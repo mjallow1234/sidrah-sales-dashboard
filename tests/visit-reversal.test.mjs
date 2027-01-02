@@ -153,10 +153,9 @@ test('vendor detail explains that reversed supplied quantities are excluded from
   assert.match(shell, /transaction\.is_reversed \? total \+ transactionSuppliedQuantity\(transaction\)/);
   assert.match(shell, /const activeVisitSupplied/);
   assert.match(shell, /roleIndependentTransferInQuantity/);
-  assert.match(shell, /const legacyOpeningQuantity/);
   assert.match(shell, /const totalSupplied = inventoryReceivedTotal \+ roleIndependentTransferInQuantity/);
   assert.match(shell, /roleIndependentRetrievalQuantity/);
-  assert.match(shell, /Current attributable quantity/);
+  assert.match(shell, /Current Recorded Stock/);
   assert.match(shell, /Reversed \(excluded\)/);
   assert.doesNotMatch(shell, /Counted toward balance/);
   assert.doesNotMatch(shell, /Active visit cash/);

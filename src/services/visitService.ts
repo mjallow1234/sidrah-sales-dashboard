@@ -43,7 +43,7 @@ export interface CreateVisitPayload {
   free_stock_reason?: string;
   free_stock_authorized?: boolean;
   payment_allocations?: Array<{ product_id: string; amount: number | string }>;
-  restock_products?: Array<{ product_id: string; quantity: number | string; free_quantity?: number | string; free_reason?: string }>;
+  restock_products?: Array<{ product_id: string; quantity: number | string; free_quantity?: number | string; free_reason?: string; cash_collected?: number | string }>;
 }
 
 function computeWeightedAverageUnitValue(existingQuantity: number, existingAverage: number, incomingQuantity: number, incomingUnitValue: number): number {
@@ -221,6 +221,7 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
     quantity: nonNegativeInteger(line.quantity, 'restock_products.quantity'),
     free_quantity: line.free_quantity === undefined ? 0 : nonNegativeInteger(line.free_quantity, 'restock_products.free_quantity'),
     free_reason: line.free_reason?.trim() ?? '',
+    cash_collected: line.cash_collected === undefined ? '0.00' : nonNegativeMoney(line.cash_collected, 'restock_products.cash_collected'),
   })).filter((line) => line.quantity > 0);
   if (new Set(restockProducts.map((line) => line.product_id)).size !== restockProducts.length) {
     throw new HttpError(400, 'Each product may appear only once in a restock visit.');
@@ -544,17 +545,62 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       [vendorId]
     )) as [VendorBalance[], unknown];
     const balanceRow = balanceRows.length > 0 ? balanceRows[0] : null;
+    // Include this visit's new chargeable supply before allocating its cash.
+    // Otherwise a combined restock/payment can appear to have more tracked
+    // obligations than authoritative debt and be rejected before commit.
+    const authoritativeBalanceBeforePayment = balanceRow
+      ? (Number(balanceRow.balance_owed) + totalAddedStockValue).toFixed(2)
+      : totalAddedStockValue > 0 ? totalAddedStockValue.toFixed(2) : null;
     const effectiveProductBalances = await getEffectiveProductBalances(connection, vendorId);
-    const selectedEffectiveProduct = productId ? effectiveProductBalances.find((row) => row.product_id === productId) : null;
-    if (cashCollected > 0 && productId && (!selectedEffectiveProduct || Number(selectedEffectiveProduct.outstanding_value) <= 0)) {
+    const selectedEffectiveProduct = productId
+      ? effectiveProductBalances.find((row) => row.product_id === productId)
+      : null;
+    const chargeableRestockLines = restockProducts
+      .map((line) => ({ ...line, chargeableQuantity: Math.max(0, line.quantity - line.free_quantity) }))
+      .filter((line) => line.chargeableQuantity > 0);
+    const hasProjectedChargeableRestock = chargeableRestockLines.length > 0;
+    if (cashCollected > 0 && productId && (!selectedEffectiveProduct || Number(selectedEffectiveProduct.outstanding_value) <= 0) && !hasProjectedChargeableRestock) {
       throw new HttpError(400, 'Cash collection requires a verified positive outstanding balance for the selected product.');
     }
     const historicalProductOnly = Boolean(
-      cashCollected > 0 && selectedEffectiveProduct &&
-      Number(selectedEffectiveProduct.outstanding_value) > 0 &&
-      Number(selectedEffectiveProduct.tracked_outstanding_value) <= 0 &&
-      Number(selectedEffectiveProduct.historical_adjustment_value) > 0,
+      cashCollected > 0 && selectedEffectiveProduct
+        && Number(selectedEffectiveProduct.outstanding_value) > 0
+        && Number(selectedEffectiveProduct.tracked_outstanding_value) <= 0
+        && Number(selectedEffectiveProduct.historical_adjustment_value) > 0
+        && !hasProjectedChargeableRestock,
     );
+    const restockCashTotal = chargeableRestockLines.reduce((sum, line) => sum + Number(line.cash_collected), 0);
+    let additionalRestockCash = Math.max(0, cashCollected - restockCashTotal);
+    const automaticRestockAllocations = chargeableRestockLines.map((line) => {
+      const chargeableValue = Number(multiplyDecimalByInteger(restockPrices.get(line.product_id) ?? '0.00', line.chargeableQuantity));
+      const requestedCash = Math.min(chargeableValue, Number(line.cash_collected));
+      return {
+        productId: line.product_id,
+        amount: requestedCash.toFixed(2),
+      };
+    }).filter((allocation) => Number(allocation.amount) > 0);
+    if (additionalRestockCash > 0 && productId) {
+      const selectedAllocation = automaticRestockAllocations.find((allocation) => allocation.productId === productId);
+      if (selectedAllocation) {
+        selectedAllocation.amount = (Number(selectedAllocation.amount) + additionalRestockCash).toFixed(2);
+      } else {
+        automaticRestockAllocations.push({ productId, amount: additionalRestockCash.toFixed(2) });
+      }
+      additionalRestockCash = 0;
+    }
+    if (additionalRestockCash > 0) {
+      for (const line of chargeableRestockLines) {
+        if (additionalRestockCash <= 0) break;
+        const chargeableValue = Number(multiplyDecimalByInteger(restockPrices.get(line.product_id) ?? '0.00', line.chargeableQuantity));
+        const existingAllocation = automaticRestockAllocations.find((allocation) => allocation.productId === line.product_id);
+        const existingAmount = Number(existingAllocation?.amount ?? 0);
+        const additionalCash = Math.min(Math.max(0, chargeableValue - existingAmount), additionalRestockCash);
+        if (additionalCash <= 0) continue;
+        if (existingAllocation) existingAllocation.amount = (existingAmount + additionalCash).toFixed(2);
+        else automaticRestockAllocations.push({ productId: line.product_id, amount: additionalCash.toFixed(2) });
+        additionalRestockCash = Math.max(0, additionalRestockCash - additionalCash);
+      }
+    }
 
     if (totalRestockQuantity > 0 && inventoryRow && vendorInventoryRow) {
       await createJournalEntry('inventory_update', 'pending', false);
@@ -689,14 +735,16 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
       });
     }
     if (cashCollected > 0) {
-      if (historicalProductOnly) {
-        const historicalPayment = await applyHistoricalProductPayment(connection, {
+      const historicalPayment = historicalProductOnly
+        ? await applyHistoricalProductPayment(connection, {
           vendorId,
           productId: productId!,
           amount: cashCollectedDecimal,
           operationId: `HISTORICAL_PRODUCT_PAYMENT:${visitId}`,
           actorUserId: payload.actor_user_id ?? 'SYSTEM',
-        });
+        })
+        : { applied: '0.00' };
+      if (historicalProductOnly) {
         const remainingAmount = Number((cashCollected - Number(historicalPayment.applied)).toFixed(2));
         if (remainingAmount > 0) {
           const remainingAllocations = payload.payment_allocations?.map((allocation) => ({
@@ -708,28 +756,29 @@ export async function createVisit(payload: CreateVisitPayload): Promise<VisitRes
             amount: remainingAmount.toFixed(2), selectedProductId: productId, paymentMethod, paymentReference,
             paidAt: nowDateTime, accountableAgentUserId, createdBy: payload.actor_user_id ?? null,
             allocations: remainingAllocations,
-            authoritativeBalanceBeforePayment: balanceRow?.balance_owed == null ? null : String(balanceRow.balance_owed),
+            automaticAllocations: (remainingAllocations?.length ?? 0) === 0 ? automaticRestockAllocations : undefined,
+            authoritativeBalanceBeforePayment,
           });
         }
-      } else {
-        await recordProductPayment(connection, {
-          operationId: `PRODUCT_PAYMENT_VISIT_${visitId}`,
-          sourceVisitId: visitId,
-          vendorId,
-          amount: cashCollectedDecimal,
-          selectedProductId: productId,
-          paymentMethod,
-          paymentReference,
-          paidAt: nowDateTime,
-          accountableAgentUserId,
-          createdBy: payload.actor_user_id ?? null,
-          allocations: payload.payment_allocations?.map((allocation) => ({
-            productId: requiredText(allocation.product_id, 'payment_allocations.product_id'),
-            amount: nonNegativeMoney(allocation.amount, 'payment_allocations.amount'),
-          })),
-          authoritativeBalanceBeforePayment: balanceRow?.balance_owed == null ? null : String(balanceRow.balance_owed),
-        });
-      }
+      } else await recordProductPayment(connection, {
+        operationId: `PRODUCT_PAYMENT_VISIT_${visitId}`,
+        sourceVisitId: visitId,
+        vendorId,
+        amount: cashCollectedDecimal,
+        selectedProductId: productId,
+        paymentMethod,
+        paymentReference,
+        paidAt: nowDateTime,
+        accountableAgentUserId,
+        createdBy: payload.actor_user_id ?? null,
+        allocations: payload.payment_allocations?.map((allocation) => ({
+          productId: requiredText(allocation.product_id, 'payment_allocations.product_id'),
+          amount: nonNegativeMoney(allocation.amount, 'payment_allocations.amount'),
+        })),
+        automaticAllocations: payload.payment_allocations?.length ? undefined : automaticRestockAllocations,
+        authoritativeBalanceBeforePayment,
+      });
+      void historicalPayment;
     }
     if (cashCollected > 0 && payload.actor_user_id) {
       await new AgentAccountabilityRepository(connection).createVisitCollection({

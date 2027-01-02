@@ -133,10 +133,6 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     ? vendorInventory.reduce((sum, record) => sum + (record.retrieval_quantity ?? 0), 0)
     : 0;
   const totalSupplied = inventoryReceivedTotal + roleIndependentTransferInQuantity - roleIndependentTransferOutQuantity - reversedSupplied - roleIndependentRetrievalQuantity;
-  const currentStockTotal = hasVendorInventory
-    ? vendorInventory.reduce((sum, record) => sum + (record.current_stock ?? 0), 0)
-    : 0;
-  const legacyOpeningQuantity = Math.max(inventoryReceivedTotal - activeVisitSupplied - roleIndependentTransferInQuantity, 0);
   const lastAddedStock = [...(transactions ?? [])]
     .filter((transaction) => !transaction.is_reversed && transactionSuppliedQuantity(transaction) > 0)
     .sort((left, right) => (right.timestamp ? new Date(right.timestamp).getTime() : -Infinity) - (left.timestamp ? new Date(left.timestamp).getTime() : -Infinity))[0];
@@ -173,6 +169,13 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
       verified_balance_remaining: effectiveBalance,
     };
   });
+  const currentStockAccounts = productAccounts.filter((account) => account.current_recorded_stock != null);
+  const currentStockTotal = currentStockAccounts.reduce((sum, account) => sum + Number(account.current_recorded_stock ?? 0), 0);
+  const unavailableCurrentStockAccounts = productAccounts.filter((account) => (
+    account.current_stock_status === 'unavailable' && Number(account.historical_supplied_quantity ?? account.supplied_quantity ?? 0) > 0
+  ));
+  const legacyOpeningQuantity = productAccounts.reduce((sum, account) => sum + Number(account.opening_inventory_quantity ?? 0), 0);
+  const productVisitSuppliedQuantity = productAccounts.reduce((sum, account) => sum + Number(account.visit_supplied_quantity ?? 0), 0);
   const settledProductAccounts = productAccounts.filter((account) => !account.unresolved && account.balance_remaining !== null && account.balance_remaining <= 0.005);
   const outstandingProductAccounts = productAccounts.filter((account) => account.unresolved || account.balance_remaining === null || account.balance_remaining > 0.005);
   const vendorCredit = vendorBalance?.balance_owed != null && vendorBalance.balance_owed < 0
@@ -206,8 +209,8 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
         {account.unresolved || (productNameCounts.get(account.product_name ?? account.product_id) ?? 0) > 1 ? ` · ${account.product_id} (historical record)` : ''}
       </p>
       <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
-        <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryAmount(account.supplied_quantity)}</dd></div>
-        {account.historical_supplied_quantity != null && account.historical_supplied_quantity !== account.supplied_quantity ? <div><dt className="text-slate-500">Historical supplied</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryAmount(account.historical_supplied_quantity)} units</dd></div> : null}
+        <div><dt className="text-slate-500">Current Recorded Stock</dt><dd className="mt-1 font-semibold text-slate-900">{account.current_recorded_stock == null ? 'Unavailable' : `${formatProductSummaryAmount(account.current_recorded_stock)} units${account.current_stock_status === 'reconstructed' ? ' (reconstructed)' : ''}`}</dd></div>
+        <div><dt className="text-slate-500">Lifetime Supplied Quantity</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryAmount(account.historical_supplied_quantity ?? account.supplied_quantity)} units</dd></div>
         {account.historical_supplied_value != null && account.historical_supplied_value !== account.expected_cash ? <div><dt className="text-slate-500">Historical supplied value</dt><dd className="mt-1 font-semibold text-slate-900">GMD {formatProductSummaryAmount(account.historical_supplied_value)}</dd></div> : null}
         <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">{account.unresolved && Number(account.chargeable_value ?? 0) <= 0 ? 'Unavailable' : `GMD ${formatProductSummaryAmount(account.chargeable_value)}`}</dd></div>
         <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {formatProductSummaryAmount(account.cash_received)}</dd></div>
@@ -281,9 +284,9 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
 
           <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-3xl bg-slate-50 p-4">
-              <p className="text-sm text-slate-500">Current attributable quantity</p>
+              <p className="text-sm text-slate-500">Current Recorded Stock</p>
               <p className="mt-2 text-2xl font-semibold text-slate-900">{currentStockTotal}</p>
-              <p className="mt-1 text-xs text-slate-500">Currently payable after removals and reversals</p>
+              <p className="mt-1 text-xs text-slate-500">{unavailableCurrentStockAccounts.length > 0 ? `${unavailableCurrentStockAccounts.length} product record(s) have unavailable current stock.` : 'Recorded inventory after removals and reversals'}</p>
             </div>
             <div className="rounded-3xl bg-slate-50 p-4">
               <p className="text-sm text-slate-500">Total cash received</p>
@@ -319,9 +322,9 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
             <div className="rounded-2xl bg-slate-50 p-4">
               <p className="font-semibold text-slate-900">Supplied quantity</p>
               <dl className="mt-3 space-y-2 text-sm text-slate-600">
-                <div className="flex justify-between gap-3"><dt>Visit supplied</dt><dd className="font-semibold text-slate-900">{activeVisitSupplied}</dd></div>
+                <div className="flex justify-between gap-3"><dt>Visit Supplied Quantity</dt><dd className="font-semibold text-slate-900">{productVisitSuppliedQuantity}</dd></div>
                 <div className="flex justify-between gap-3"><dt>Transfer in</dt><dd className="font-semibold text-slate-900">{roleIndependentTransferInQuantity}</dd></div>
-                <div className="flex justify-between gap-3"><dt>Previous/opening inventory</dt><dd className="font-semibold text-slate-900">{legacyOpeningQuantity}</dd></div>
+                <div className="flex justify-between gap-3"><dt>Previous/Opening Inventory</dt><dd className="font-semibold text-slate-900">{legacyOpeningQuantity}</dd></div>
                 <div className="flex justify-between gap-3 border-t border-slate-200 pt-2"><dt>Reversed (excluded)</dt><dd className="font-semibold text-rose-700">{reversedSupplied}</dd></div>
               </dl>
             </div>

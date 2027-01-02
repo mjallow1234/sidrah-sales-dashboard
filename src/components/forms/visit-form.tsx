@@ -97,7 +97,6 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
       && (selectedOutstandingValue ?? 0) > 0,
   );
   const generalPaymentEligible = !visitDraft.product_id && allowGeneralPayment && historicalDebtOutstanding > 0;
-  const cashCollectionEnabled = !paymentContextQuery.isLoading && (productCashEligible || generalPaymentEligible);
   const explicitAllocations = (visitDraft.payment_allocations ?? []).filter((allocation) => Number(allocation.amount) > 0);
   const allocatedTotal = explicitAllocations.reduce((sum, allocation) => sum + Number(allocation.amount), 0);
   const unappliedPreview = Math.max(0, Number(visitDraft.cash_collected || 0) - allocatedTotal);
@@ -110,12 +109,29 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
     const product = products.find((item) => item.product_id === row.product_id);
     return sum + Math.max(0, Number(row.quantity || 0) - Number(row.free_quantity || 0)) * Number(product?.default_unit_price ?? 0);
   }, 0);
+  const restockCashTotal = restockRows.reduce((sum, row) => sum + Number(row.cash_collected || 0), 0);
+  const additionalCashTotal = Math.max(0, Number(visitDraft.cash_collected || 0) - restockCashTotal);
+  const remainingSupplyValue = Math.max(0, totalRestockValue - restockCashTotal);
+  const projectedVendorBalance = paymentContextQuery.data?.authoritative_balance == null
+    ? null
+    : Number(paymentContextQuery.data.authoritative_balance) + totalRestockValue - Number(visitDraft.cash_collected || 0);
+  let additionalRestockPaymentCursor = additionalCashTotal;
+  const restockPaymentPreview = restockRows.map((row) => {
+    const product = products.find((item) => item.product_id === row.product_id);
+    const value = Math.max(0, Number(row.quantity || 0) - Number(row.free_quantity || 0)) * Number(product?.default_unit_price ?? 0);
+    const requestedCash = Math.min(value, Number(row.cash_collected || 0));
+    const additionalCash = Math.min(Math.max(0, value - requestedCash), additionalRestockPaymentCursor);
+    const amount = requestedCash + additionalCash;
+    additionalRestockPaymentCursor = Math.max(0, additionalRestockPaymentCursor - additionalCash);
+    return { product_id: row.product_id, product_name: product?.product_name ?? row.product_id, amount };
+  }).filter((row) => row.amount > 0);
+  const cashCollectionEnabled = !paymentContextQuery.isLoading && (productCashEligible || generalPaymentEligible || (restockRows.length > 0 && totalRestockValue > 0));
   const canAuthorizeFreeStock = authData?.valid && (authData.role === 'admin' || authData.role === 'supervisor' || authData.role === 'super_admin');
 
   useEffect(() => {
     setAllowGeneralPayment(false);
-    if (visitDraft.cash_collected !== 0 || (visitDraft.payment_allocations ?? []).length > 0 || previewDraft) {
-      setVisitDraft({ cash_collected: 0, cash_collection_date: '', payment_allocations: [] });
+    if ((visitDraft.payment_allocations ?? []).length > 0 || previewDraft) {
+      setVisitDraft({ payment_allocations: [] });
       setPreviewDraft(null);
       setIsPreviewOpen(false);
     }
@@ -157,6 +173,24 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
       setSuccessMessage('Visit submitted successfully.');
     }
   }, [isSuccess]);
+
+  function updateRestockRows(nextRows: typeof restockRows): void {
+    const existingAdditionalCash = Math.max(0, Number(visitDraft.cash_collected || 0) - restockCashTotal);
+    const nextRestockCash = nextRows.reduce((sum, row) => sum + Number(row.cash_collected || 0), 0);
+    setVisitDraft({
+      restock_products: nextRows,
+      cash_collected: nextRestockCash + existingAdditionalCash,
+      payment_allocations: [],
+    });
+    setPreviewDraft(null);
+    setIsPreviewOpen(false);
+  }
+
+  function updateMainCashAmount(amount: number): void {
+    setVisitDraft({ cash_collected: Math.max(restockCashTotal, amount), payment_allocations: [] });
+    setPreviewDraft(null);
+    setIsPreviewOpen(false);
+  }
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -464,22 +498,35 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
                 <div key={`${row.product_id}-${index}`} className="rounded-2xl border border-slate-200 bg-white p-3">
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="block text-sm text-slate-700">Product
-                      <select value={row.product_id} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, product_id: event.target.value }; setVisitDraft({ restock_products: next }); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
+                      <select value={row.product_id} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, product_id: event.target.value }; updateRestockRows(next); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3">
                         {products.filter((product) => product.active && (product.product_id === row.product_id || !selectedOtherProducts.includes(product.product_id))).map((product) => <option key={product.product_id} value={product.product_id}>{product.product_name}</option>)}
                       </select>
                     </label>
                     <div className="rounded-2xl bg-slate-50 p-3 text-sm"><span className="text-slate-500">Current attributable quantity</span><span className="mt-1 block font-semibold text-slate-900">{rowInventory ? Number(rowInventory.current_stock ?? 0) : '—'}</span></div>
                     <div className="rounded-2xl bg-slate-50 p-3 text-sm"><span className="text-slate-500">Unit selling price</span><span className="mt-1 block font-semibold text-slate-900">{rowProduct ? `GMD ${Number(rowProduct.default_unit_price).toLocaleString()}` : 'Unavailable'}</span></div>
-                    <label className="block text-sm text-slate-700">Quantity to supply<input type="number" min={0} inputMode="numeric" value={row.quantity || ''} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, quantity: Number(event.target.value) || 0 }; setVisitDraft({ restock_products: next }); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3" /></label>
-                    {canAuthorizeFreeStock ? <label className="block text-sm text-slate-700">Free quantity<input type="number" min={0} inputMode="numeric" value={row.free_quantity || ''} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, free_quantity: Number(event.target.value) || 0 }; setVisitDraft({ restock_products: next }); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3" /></label> : null}
-                    {canAuthorizeFreeStock && row.free_quantity > 0 ? <label className="block text-sm text-slate-700 sm:col-span-2">Free-stock reason<input value={row.free_reason} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, free_reason: event.target.value }; setVisitDraft({ restock_products: next }); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3" placeholder="Required for free stock" /></label> : null}
+                    <label className="block text-sm text-slate-700">Quantity to supply<input type="number" min={0} inputMode="numeric" value={row.quantity || ''} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, quantity: Number(event.target.value) || 0 }; updateRestockRows(next); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3" /></label>
+                    {canAuthorizeFreeStock ? <label className="block text-sm text-slate-700">Free quantity<input type="number" min={0} inputMode="numeric" value={row.free_quantity || ''} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, free_quantity: Number(event.target.value) || 0 }; updateRestockRows(next); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3" /></label> : null}
+                    {canAuthorizeFreeStock && row.free_quantity > 0 ? <label className="block text-sm text-slate-700 sm:col-span-2">Free-stock reason<input value={row.free_reason} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, free_reason: event.target.value }; updateRestockRows(next); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3" placeholder="Required for free stock" /></label> : null}
                   </div>
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm"><span className="text-slate-600">Chargeable value: GMD {((Math.max(0, Number(row.quantity || 0) - Number(row.free_quantity || 0))) * Number(rowProduct?.default_unit_price ?? 0)).toLocaleString()}</span><button type="button" onClick={() => setVisitDraft({ restock_products: restockRows.filter((_, otherIndex) => otherIndex !== index) })} className="rounded-2xl px-3 py-2 font-semibold text-rose-700 hover:bg-rose-50">Remove</button></div>
+                  {(() => {
+                    const chargeableValue = Math.max(0, Number(row.quantity || 0) - Number(row.free_quantity || 0)) * Number(rowProduct?.default_unit_price ?? 0);
+                    const remainingValue = Math.max(0, chargeableValue - Number(row.cash_collected || 0));
+                    return <>
+                      <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                        <div className="text-sm text-slate-600">Chargeable value: <span className="font-semibold text-slate-900">GMD {chargeableValue.toLocaleString()}</span></div>
+                        <label className="block text-sm text-slate-700">Cash Collected
+                          <input type="number" min={0} step="0.01" inputMode="decimal" value={row.cash_collected ?? 0} onChange={(event) => { const next = [...restockRows]; next[index] = { ...row, cash_collected: Number(event.target.value) || 0 }; updateRestockRows(next); }} className="mt-1 w-full rounded-2xl border border-slate-200 bg-slate-50 px-3 py-3" />
+                        </label>
+                        <div className="text-sm text-slate-600 sm:col-span-2">Remaining supply value: <span className="font-semibold text-slate-900">GMD {remainingValue.toLocaleString()}</span>{Number(row.cash_collected || 0) > chargeableValue ? <span className="ml-2 text-xs text-slate-500">Excess follows the existing unapplied-credit rules.</span> : null}</div>
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center justify-end gap-2 text-sm"><button type="button" onClick={() => { if (Number(row.cash_collected || 0) > 0 && !window.confirm('Remove this product and its entered cash payment intention?')) return; updateRestockRows(restockRows.filter((_, otherIndex) => otherIndex !== index)); }} className="rounded-2xl px-3 py-2 font-semibold text-rose-700 hover:bg-rose-50">Remove</button></div>
+                    </>;
+                  })()}
                 </div>
               );
             })}
-            <button type="button" onClick={() => { const available = products.find((product) => product.active && !restockRows.some((row) => row.product_id === product.product_id)); if (available) setVisitDraft({ restock_products: [...restockRows, { product_id: available.product_id, quantity: 0, free_quantity: 0, free_reason: '' }] }); }} className="w-full rounded-2xl border border-dashed border-sidrah-300 px-4 py-3 text-sm font-semibold text-sidrah-700">Add restock product</button>
-            {restockRows.length > 0 ? <p className="text-sm text-slate-700">Total restock: <span className="font-semibold">{totalRestockQuantity} units</span> · Chargeable value: <span className="font-semibold">GMD {totalRestockValue.toLocaleString()}</span> · Free quantity: <span className="font-semibold">{totalFreeQuantity}</span></p> : null}
+            <button type="button" onClick={() => { const available = products.find((product) => product.active && !restockRows.some((row) => row.product_id === product.product_id)); if (available) updateRestockRows([...restockRows, { product_id: available.product_id, quantity: 0, free_quantity: 0, free_reason: '', cash_collected: 0 }]); }} className="w-full rounded-2xl border border-dashed border-sidrah-300 px-4 py-3 text-sm font-semibold text-sidrah-700">Add restock product</button>
+            {restockRows.length > 0 ? <div className="rounded-2xl bg-white p-3 text-sm text-slate-700"><div>Total quantity supplied: <span className="font-semibold">{totalRestockQuantity} units</span></div><div>Total chargeable value: <span className="font-semibold">GMD {totalRestockValue.toLocaleString()}</span></div><div>Total free quantity: <span className="font-semibold">{totalFreeQuantity}</span></div><div>Total cash collected: <span className="font-semibold">GMD {restockCashTotal.toLocaleString()}</span></div><div>Remaining supply value: <span className="font-semibold">GMD {remainingSupplyValue.toLocaleString()}</span></div><div>Estimated vendor balance after this visit: <span className="font-semibold">{projectedVendorBalance == null ? 'Unavailable' : `GMD ${projectedVendorBalance.toLocaleString()}`}</span></div></div> : null}
           </div>
         </details>
 
@@ -492,11 +539,12 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
               type="number"
               min={0}
               value={visitDraft.cash_collected}
-              onChange={(event) => setVisitDraft({ cash_collected: Number(event.target.value) })}
+              onChange={(event) => updateMainCashAmount(Number(event.target.value) || 0)}
               className="mt-2 w-full rounded-3xl border border-slate-200 bg-slate-50 px-4 py-3 outline-none"
               disabled={!cashCollectionEnabled}
             />
-            {!cashCollectionEnabled ? <span className="mt-1 block text-xs text-slate-500">Select a product with an outstanding balance to record a cash collection.</span> : null}
+            {!cashCollectionEnabled ? <span className="mt-1 block text-xs text-slate-500">Select a product with an outstanding balance or add chargeable restock stock to record a cash collection.</span> : null}
+            {restockRows.length > 0 && restockCashTotal > 0 ? <span className="mt-1 block text-xs text-slate-500">Includes GMD {restockCashTotal.toLocaleString()} entered on the restock cards; any additional GMD {additionalCashTotal.toLocaleString()} is a normal collection and will be recorded once.</span> : null}
             {visitDraft.product_id ? <span className="mt-1 block text-xs text-slate-500">Remaining outstanding balance: {paymentContextQuery.isLoading ? 'Loading…' : selectedProductBalance ? `GMD ${Number(selectedProductBalance.outstanding_value).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : 'Unavailable'}</span> : null}
           </label>
           <label className="block text-sm text-slate-700">
@@ -638,7 +686,7 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
                     <div className="mt-2 text-sm font-semibold text-slate-900">{previewDraft.restock_date || 'Not applicable'}</div>
                   </div>
                 </div>
-                {(previewDraft.restock_products ?? []).length > 0 ? <div className="mt-6 rounded-3xl border border-slate-200 bg-slate-50 p-4"><div className="text-xs uppercase tracking-[0.24em] text-slate-500">Restock Products</div><div className="mt-3 space-y-2">{(previewDraft.restock_products ?? []).map((line) => { const product = products.find((item) => item.product_id === line.product_id); const chargeable = Math.max(0, Number(line.quantity || 0) - Number(line.free_quantity || 0)); return <div key={line.product_id} className="flex flex-wrap justify-between gap-2 rounded-2xl bg-white p-3 text-sm"><span className="font-semibold text-slate-900">{product?.product_name ?? line.product_id} · {line.quantity} units</span><span>Chargeable GMD {(chargeable * Number(product?.default_unit_price ?? 0)).toLocaleString()} · Free {Number(line.free_quantity || 0)}</span></div>; })}</div></div> : null}
+                {(previewDraft.restock_products ?? []).length > 0 ? <div className="mt-6 rounded-3xl border border-slate-200 bg-slate-50 p-4"><div className="text-xs uppercase tracking-[0.24em] text-slate-500">Restock Products</div><div className="mt-3 space-y-2">{(previewDraft.restock_products ?? []).map((line) => { const product = products.find((item) => item.product_id === line.product_id); const chargeable = Math.max(0, Number(line.quantity || 0) - Number(line.free_quantity || 0)); const value = chargeable * Number(product?.default_unit_price ?? 0); const cash = Number(line.cash_collected || 0); return <div key={line.product_id} className="flex flex-wrap justify-between gap-2 rounded-2xl bg-white p-3 text-sm"><span className="font-semibold text-slate-900">{product?.product_name ?? line.product_id} · {line.quantity} units</span><span>Chargeable GMD {value.toLocaleString()} · Cash GMD {cash.toLocaleString()} · Remaining GMD {Math.max(0, value - cash).toLocaleString()} · Free {Number(line.free_quantity || 0)}</span></div>; })}</div></div> : null}
                 <div className="mt-6 rounded-3xl border border-slate-200 bg-slate-50 p-4">
                   <div className="text-xs uppercase tracking-[0.24em] text-slate-500">Payment allocation</div>
                   {explicitAllocations.length > 0 ? (
@@ -650,10 +698,12 @@ export function VisitForm({ vendors, initialVendorId, returnTo }: VisitFormProps
                       })}
                       <div className="flex flex-wrap justify-between gap-2 pt-2 text-sm font-semibold text-slate-900"><span>Total allocated GMD {allocatedTotal.toLocaleString()}</span><span>Unapplied credit GMD {unappliedPreview.toLocaleString()}</span></div>
                     </div>
+                  ) : restockPaymentPreview.length > 0 ? (
+                    <div className="mt-3 space-y-2">{restockPaymentPreview.map((allocation) => <div key={allocation.product_id} className="flex justify-between gap-2 rounded-2xl bg-white p-3 text-sm"><span className="font-semibold text-slate-900">{allocation.product_name}</span><span>Planned GMD {allocation.amount.toLocaleString()}</span></div>)}<p className="text-xs text-slate-500">Historical debt is recovered first; any remaining excess follows the existing unapplied-credit rules.</p></div>
                   ) : (
                     <p className="mt-2 text-sm text-slate-700">GMD {Number(previewDraft.cash_collected).toLocaleString()} will follow the selected product’s normal allocation rule.</p>
                   )}
-                  <p className="mt-3 text-sm text-slate-700">Previous vendor balance: {paymentContextQuery.data?.authoritative_balance == null ? 'Unavailable' : `GMD ${Number(paymentContextQuery.data.authoritative_balance).toLocaleString()}`} · Expected vendor balance after this visit: {paymentContextQuery.data?.authoritative_balance == null ? 'Unavailable' : `GMD ${(Number(paymentContextQuery.data.authoritative_balance) + (previewDraft.restock_products ?? []).reduce((sum, line) => { const product = products.find((item) => item.product_id === line.product_id); return sum + Math.max(0, Number(line.quantity || 0) - Number(line.free_quantity || 0)) * Number(product?.default_unit_price ?? 0); }, 0) - Number(previewDraft.cash_collected)).toLocaleString()}`}</p>
+                  <p className="mt-3 text-sm text-slate-700">Previous vendor balance: {paymentContextQuery.data?.authoritative_balance == null ? 'Unavailable' : `GMD ${Number(paymentContextQuery.data.authoritative_balance).toLocaleString()}`} · Expected vendor balance after this visit: GMD {((paymentContextQuery.data?.authoritative_balance == null ? 0 : Number(paymentContextQuery.data.authoritative_balance)) + (previewDraft.restock_products ?? []).reduce((sum, line) => { const product = products.find((item) => item.product_id === line.product_id); return sum + Math.max(0, Number(line.quantity || 0) - Number(line.free_quantity || 0)) * Number(product?.default_unit_price ?? 0); }, 0) - Number(previewDraft.cash_collected)).toLocaleString()}</p>
                 </div>
                 <div className="mt-6 space-y-4">
                   <div className="rounded-3xl border border-slate-200 bg-slate-50 p-4">

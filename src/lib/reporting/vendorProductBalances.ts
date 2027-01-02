@@ -16,6 +16,35 @@ export interface VendorProductAccount {
   unresolved_quantity?: number;
   verified_balance_owed?: number;
   valuation_reason?: string;
+  visit_supplied_quantity?: number;
+  opening_inventory_quantity?: number;
+  current_recorded_stock?: number | null;
+  current_stock_status?: 'confirmed' | 'reconstructed' | 'unavailable';
+}
+
+export interface VisitStockSnapshot {
+  timestamp: string;
+  opening: number;
+  added: number;
+  sold: number;
+  closing: number;
+}
+
+export function resolveRecordedStockFromSnapshots(snapshots: VisitStockSnapshot[]): { quantity: number | null; status: 'reconstructed' | 'unavailable' } {
+  const ordered = [...snapshots].sort((left, right) => left.timestamp.localeCompare(right.timestamp));
+  let reliable = ordered.length > 0;
+  for (let index = 0; index < ordered.length && reliable; index += 1) {
+    const snapshot = ordered[index];
+    reliable = Number.isFinite(snapshot.opening)
+      && Number.isFinite(snapshot.added)
+      && Number.isFinite(snapshot.sold)
+      && Number.isFinite(snapshot.closing)
+      && snapshot.opening + snapshot.added - snapshot.sold === snapshot.closing;
+    if (reliable && index > 0) reliable = ordered[index - 1].closing === snapshot.opening;
+  }
+  return reliable
+    ? { quantity: ordered[ordered.length - 1].closing, status: 'reconstructed' }
+    : { quantity: null, status: 'unavailable' };
 }
 
 export function mergeCompleteTrackedProductAccounts(
@@ -36,6 +65,10 @@ export function mergeCompleteTrackedProductAccounts(
     expected_cash: Number(row.net_chargeable_value ?? row.supplied_value ?? 0),
     cash_received: Number(row.allocated_payments ?? 0),
     balance_owed: row.outstanding_value == null ? null : Number(row.outstanding_value),
+    visit_supplied_quantity: legacyAccounts.find((account) => account.product_id === String(row.product_id))?.visit_supplied_quantity ?? 0,
+    opening_inventory_quantity: legacyAccounts.find((account) => account.product_id === String(row.product_id))?.opening_inventory_quantity ?? 0,
+    current_recorded_stock: legacyAccounts.find((account) => account.product_id === String(row.product_id))?.current_recorded_stock ?? null,
+    current_stock_status: legacyAccounts.find((account) => account.product_id === String(row.product_id))?.current_stock_status ?? 'unavailable',
   }));
   const trackedIds = new Set(trackedAccounts.map((account) => account.product_id));
   return [...trackedAccounts, ...legacyAccounts.filter((account) => !trackedIds.has(account.product_id))];
@@ -87,6 +120,7 @@ export function calculateVendorProductAccounts(
   const names = new Map(products.map((product) => [product.product_id, product.product_name]));
   const prices = new Map(products.map((product) => [product.product_id, Number(product.default_unit_price ?? 0)]));
   const accounts = new Map<string, VendorProductAccount & { unresolved: boolean }>();
+  const visitStockSnapshots = new Map<string, VisitStockSnapshot[]>();
   const ensure = (vendorId: string, productId: string, vendorName?: string, productName?: string | null) => {
     const key = `${vendorId}::${productId}`;
     const existing = accounts.get(key);
@@ -104,6 +138,10 @@ export function calculateVendorProductAccounts(
       historical_supplied_value: 0,
       unresolved: false,
       unresolved_quantity: 0,
+      visit_supplied_quantity: 0,
+      opening_inventory_quantity: 0,
+      current_recorded_stock: null,
+      current_stock_status: 'unavailable',
     };
     accounts.set(key, account);
     return account;
@@ -138,6 +176,19 @@ export function calculateVendorProductAccounts(
       const isExplicitFreeStock = resolved.status === 'free';
       const chargeableValue = resolved.chargeable_value == null ? 0 : Number(resolved.chargeable_value);
       account.supplied_quantity += quantity;
+      account.visit_supplied_quantity = (account.visit_supplied_quantity ?? 0) + quantity;
+      if (line.product_id === transaction.product_id) {
+        const snapshotKey = `${transaction.vendor_id}::${line.product_id}`;
+        const snapshots = visitStockSnapshots.get(snapshotKey) ?? [];
+        snapshots.push({
+          timestamp: transaction.timestamp ?? transaction.date ?? '',
+          opening: Number(transaction.opening_stock ?? 0),
+          added: Number(transaction.stock_added ?? 0),
+          sold: Number(transaction.stock_sold ?? 0),
+          closing: Number(transaction.closing_stock ?? 0),
+        });
+        visitStockSnapshots.set(snapshotKey, snapshots);
+      }
       account.expected_cash += chargeableValue;
     account.historical_supplied_quantity = (account.historical_supplied_quantity ?? 0) + quantity;
     account.historical_supplied_value = (account.historical_supplied_value ?? 0) + chargeableValue;
@@ -173,6 +224,9 @@ export function calculateVendorProductAccounts(
       : (prices.get(inventory.product_id) ?? 0);
     const openingValue = openingQuantity > 0 && unitValue > 0 ? openingQuantity * unitValue : 0;
     account.supplied_quantity += openingQuantity + extraQuantity;
+    account.opening_inventory_quantity = (account.opening_inventory_quantity ?? 0) + openingQuantity;
+    account.current_recorded_stock = Number(inventory.current_stock ?? 0);
+    account.current_stock_status = 'confirmed';
     account.expected_cash += openingValue + (extraQuantity > 0 && unitValue > 0 ? extraQuantity * unitValue : 0);
     account.historical_supplied_quantity = Math.max(account.historical_supplied_quantity ?? 0, totalReceived);
     account.historical_supplied_value = unitValue > 0
@@ -197,6 +251,18 @@ export function calculateVendorProductAccounts(
       account.unresolved = true;
       account.unresolved_quantity = (account.unresolved_quantity ?? 0) + removedQuantity;
     }
+  }
+
+  // A missing vendor_inventory row is not automatically zero. Reconstruct
+  // current recorded stock only when all active visit snapshots for that
+  // product are internally consistent and form a continuous sequence.
+  // This is reporting evidence only; operational stock mutations continue to
+  // require a persisted inventory row.
+  for (const account of accounts.values()) {
+    if (account.current_recorded_stock != null) continue;
+    const resolution = resolveRecordedStockFromSnapshots(visitStockSnapshots.get(`${account.vendor_id}::${account.product_id}`) ?? []);
+    account.current_recorded_stock = resolution.quantity;
+    account.current_stock_status = resolution.status;
   }
 
   return Array.from(accounts.values()).map(({ unresolved, ...account }) => ({

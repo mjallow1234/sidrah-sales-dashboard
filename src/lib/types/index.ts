@@ -757,6 +757,7 @@ export interface Transaction {
   updated_by_identity_key?: string;
   opening_stock: number;
   stock_added: number;
+  stock_sold?: number;
   restock_lines?: Array<{
     product_id: string;
     product_name?: string;
