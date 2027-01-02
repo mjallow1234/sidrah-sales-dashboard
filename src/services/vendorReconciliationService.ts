@@ -32,7 +32,8 @@ async function withVendorLocks<T>(connection: PoolConnection, vendorIds: string[
 
 async function historicalProductCurrentValue(connection: PoolConnection, vendorId: string, productId: string, fieldName: AdjustmentField): Promise<number> {
   const [inventoryRows] = await connection.query<any[]>(
-    `SELECT vi.total_stock_received, vi.current_stock, vi.average_unit_value, p.product_id
+    `SELECT vi.total_stock_received, vi.current_stock, vi.average_unit_value,
+            p.product_id, p.default_unit_price
        FROM vendor_inventory vi LEFT JOIN products p ON p.product_id=vi.product_id
       WHERE vi.vendor_id=? AND vi.product_id=? LIMIT 1`, [vendorId, productId],
   );
@@ -42,7 +43,9 @@ async function historicalProductCurrentValue(connection: PoolConnection, vendorI
   if (!inventoryRows[0] && !historyRows[0]) throw new Error('The selected product has no historical record for this vendor.');
   const inventory = inventoryRows[0] ?? {};
   const quantity = Number(inventory.total_stock_received ?? 0);
-  const unitValue = Number(inventory.average_unit_value ?? 0);
+  const unitValue = Number(inventory.average_unit_value ?? 0) > 0
+    ? Number(inventory.average_unit_value)
+    : Number(inventory.default_unit_price ?? 0);
   const expectedCash = unitValue > 0 ? quantity * unitValue : 0;
   if (fieldName === 'supplied_quantity' || fieldName === 'attributable_stock_quantity') return quantity;
   if (fieldName === 'expected_cash' || fieldName === 'unresolved_historical_valuation') return expectedCash;
@@ -66,6 +69,22 @@ async function currentValue(connection: PoolConnection, input: Pick<AdjustmentIn
   // independently pass stale-preview validation.
   const [vendorLock] = await connection.query<any[]>('SELECT vendor_id FROM vendors WHERE vendor_id=? LIMIT 1 FOR UPDATE', [input.vendorId]);
   if (!vendorLock[0]) throw new Error('Vendor was not found.');
+  if (input.fieldName === 'outstanding_product_balance') {
+    // Product Summary and Record Visit already use the shared effective
+    // reconciliation engine. Reuse its pre-adjustment result here so an
+    // inventory-only fallback cannot disagree with visit history, retrievals,
+    // transfers, or historical valuation policy.
+    const effectiveRows = await getEffectiveProductBalances(connection, input.vendorId, undefined, false);
+    const effectiveRow = effectiveRows.find((item) => String(item.product_id) === String(input.productId));
+    if (effectiveRow) {
+      const [adjustmentRows] = await connection.query<any[]>(
+        `SELECT adjustment_difference FROM vendor_reconciliation_adjustments
+          WHERE vendor_id=? AND product_id=? AND field_name=? FOR UPDATE`,
+        [input.vendorId, input.productId, input.fieldName],
+      );
+      return Number((Number(effectiveRow.outstanding_value) + adjustmentRows.reduce((total, row) => total + Number(row.adjustment_difference ?? 0), 0)).toFixed(2));
+    }
+  }
   const rows = await new ProductFinancialTrackingRepository(connection).productSummary(input.vendorId);
   const row = rows.find((item) => String(item.product_id) === String(input.productId));
   const base = row
@@ -203,40 +222,73 @@ export async function previewAdjustment(input: AdjustmentInput) {
   const connection = await getPool().getConnection(); try { let original: number | null = null; let valueStatus = 'confirmed'; try { original = await currentValue(connection, input); } catch (error) { if (input.scope === 'vendor' && input.fieldName === 'outstanding_balance' && error instanceof Error && error.message.includes('Vendor balance record was not found')) valueStatus = 'missing_balance_record'; else throw error; } const corrected = Number(money(input.correctedValue)); return { original_value: original === null ? null : original.toFixed(2), value_status: valueStatus, corrected_value: corrected.toFixed(2), adjustment_difference: original === null ? null : (corrected - original).toFixed(2), apply_vendor_balance: input.applyVendorBalance === true, financial_effect: original === null ? 'No vendor balance record exists. Confirmation will initialize one atomically at the corrected value and record the missing baseline in the audit trail.' : input.scope === 'product' && input.applyVendorBalance ? 'Vendor balance will change by the product correction.' : 'Vendor balance will remain unchanged.' }; } finally { connection.release(); }
 }
 
-export async function applyHistoricalProductPayment(connection: PoolConnection, input: { vendorId: string; productId: string; amount: string | number; operationId: string; actorUserId: string }): Promise<{ applied: string; adjustment_id?: string }> {
+/**
+ * Applies a cash collection to an already verified historical product balance.
+ * This is an append-only reconciliation entry, not a synthetic supply,
+ * obligation, stock movement or commission event.
+ */
+export async function applyHistoricalProductPayment(connection: PoolConnection, input: {
+  vendorId: string;
+  productId: string;
+  amount: string | number;
+  operationId: string;
+  actorUserId: string;
+}): Promise<{ applied: string; adjustment_id?: string }> {
   const rows = await getEffectiveProductBalances(connection, input.vendorId);
   const row = rows.find((candidate) => candidate.product_id === input.productId);
   const amount = Math.max(0, Number(input.amount));
-  if (!row || amount <= 0 || Number(row.outstanding_value) <= 0 || Number(row.tracked_outstanding_value) > 0) return { applied: '0.00' };
+  if (!row || amount <= 0 || Number(row.outstanding_value) <= 0 || Number(row.tracked_outstanding_value) > 0) {
+    return { applied: '0.00' };
+  }
   const applied = Math.min(amount, Number(row.outstanding_value));
   const result = await insertAdjustment(connection, {
-    vendorId: input.vendorId, productId: input.productId, scope: 'product', fieldName: 'outstanding_product_balance',
-    correctedValue: Number(row.outstanding_value) - applied, applyVendorBalance: false,
+    vendorId: input.vendorId,
+    productId: input.productId,
+    scope: 'product',
+    fieldName: 'outstanding_product_balance',
+    correctedValue: Number(row.outstanding_value) - applied,
+    applyVendorBalance: false,
     reason: 'Operational cash collection allocated to verified historical product balance.',
     operationId: `${input.operationId}:historical-product:${input.productId}`,
   }, input.actorUserId);
   return { applied: applied.toFixed(2), adjustment_id: result.adjustment_id };
 }
 
+/** Restores historical product allocation when its visit is reversed. */
 export async function reverseHistoricalProductPaymentsForVisit(connection: PoolConnection, input: { visitId: string; operationId: string; actorUserId: string; reason: string }): Promise<void> {
   let rows: any[];
   try {
-    const [result] = await connection.query<any[]>(`SELECT * FROM vendor_reconciliation_adjustments WHERE operation_id LIKE ? AND correction_type='correction' AND reversal_of_id IS NULL ORDER BY created_at ASC FOR UPDATE`, [`HISTORICAL_PRODUCT_PAYMENT:${input.visitId}:historical-product:%`]);
+    const [result] = await connection.query<any[]>(
+      `SELECT * FROM vendor_reconciliation_adjustments
+        WHERE operation_id LIKE ? AND correction_type='correction' AND reversal_of_id IS NULL
+        ORDER BY created_at ASC FOR UPDATE`,
+      [`HISTORICAL_PRODUCT_PAYMENT:${input.visitId}:historical-product:%`],
+    );
     rows = result;
   } catch (error) {
     if (String((error as { code?: string })?.code ?? '').includes('NO_SUCH_TABLE')) return;
     throw error;
   }
   for (const original of rows) {
-    const [existing] = await connection.query<any[]>('SELECT adjustment_id FROM vendor_reconciliation_adjustments WHERE reversal_of_id=? LIMIT 1', [original.adjustment_id]);
+    const [existing] = await connection.query<any[]>(
+      'SELECT adjustment_id FROM vendor_reconciliation_adjustments WHERE reversal_of_id=? LIMIT 1',
+      [original.adjustment_id],
+    );
     if (existing[0]) continue;
     const effective = await getEffectiveProductBalances(connection, String(original.vendor_id));
     const current = effective.find((candidate) => String(candidate.product_id) === String(original.product_id));
-    if (!current || Math.abs(Number(current.outstanding_value) - Number(original.corrected_value)) > 0.005) throw new Error('The historical product allocation has subsequent corrections and cannot be restored automatically. Review the later history first.');
+    if (!current || Math.abs(Number(current.outstanding_value) - Number(original.corrected_value)) > 0.005) {
+      throw new Error('The historical product allocation has subsequent corrections and cannot be restored automatically. Review the later history first.');
+    }
     await insertAdjustment(connection, {
-      vendorId: String(original.vendor_id), productId: String(original.product_id), scope: 'product', fieldName: 'outstanding_product_balance',
-      correctedValue: Number(original.original_value), applyVendorBalance: false,
-      reason: input.reason, operationId: `${input.operationId}:historical-product-reversal:${original.adjustment_id}`,
-    }, input.actorUserId, 'reversal', original.adjustment_id, Number(original.corrected_value));
+      vendorId: String(original.vendor_id),
+      productId: original.product_id == null ? null : String(original.product_id),
+      scope: String(original.scope) as AdjustmentScope,
+      fieldName: String(original.field_name) as AdjustmentField,
+      correctedValue: Number(original.original_value),
+      applyVendorBalance: false,
+      reason: `Restore historical product allocation after visit reversal: ${input.reason}`,
+      operationId: `${input.operationId}:historical-product-reversal:${original.adjustment_id}`,
+    }, input.actorUserId, 'reversal', String(original.adjustment_id), Number(original.corrected_value));
   }
 }

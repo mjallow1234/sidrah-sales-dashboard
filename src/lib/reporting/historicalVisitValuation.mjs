@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { decimalToMinorUnits, minorUnitsToDecimal, multiplyDecimalByInteger } from './financialDecimal.mjs';
+import { resolveHistoricalLineValuation } from './historicalValuationPolicy.mjs';
 
 const MAX_DECIMAL_18_2_MINOR = 999999999999999999n;
 
@@ -72,9 +73,10 @@ export function valuationManifestRowsFromSourceRows(sourceRows) {
     const quantity = requirePositiveQuantity(source.stock_added, visitId);
     const unitPrice = normalizeMoney(source.unit_price);
     if (unitPrice !== '0.00') throw new Error(`Visit ${visitId} already has a saved price snapshot and is not eligible for legacy valuation.`);
+    const resolved = resolveHistoricalLineValuation({ quantity, explicitChargeableValue: source.expected_cash, unitPriceSnapshot: source.unit_price, catalogueUnitPrice: source.default_unit_price });
     const catalogPrice = normalizeMoney(source.default_unit_price);
-    const isValued = decimalToMinorUnits(catalogPrice) > 0n;
-    const expectedCash = isValued ? multiplyDecimalByInteger(catalogPrice, quantity) : '0.00';
+    const isValued = resolved.status === 'valued';
+    const expectedCash = isValued ? resolved.chargeable_value : '0.00';
     if (decimalToMinorUnits(expectedCash) > MAX_DECIMAL_18_2_MINOR) {
       throw new RangeError(`Valuation for Visit ${visitId} exceeds DECIMAL(18,2).`);
     }
@@ -164,9 +166,9 @@ export function buildHistoricalValuationPreview(manifestRows, sourceRows, manife
     }
     if (sourceUnitPrice !== '0.00') throw new Error(`Visit ${visitId} already has a saved price snapshot and is not eligible for legacy valuation.`);
 
-    const catalogMinor = decimalToMinorUnits(catalogPrice);
-    const status = catalogMinor > 0n ? 'valued' : 'unavailable';
-    const expectedCash = status === 'valued' ? multiplyDecimalByInteger(catalogPrice, quantity) : null;
+    const resolved = resolveHistoricalLineValuation({ quantity, explicitChargeableValue: source.expected_cash, unitPriceSnapshot: source.unit_price, catalogueUnitPrice: source.default_unit_price });
+    const status = resolved.status === 'valued' ? 'valued' : 'unavailable';
+    const expectedCash = status === 'valued' ? resolved.chargeable_value : null;
     if (expectedCash !== null && decimalToMinorUnits(expectedCash) > MAX_DECIMAL_18_2_MINOR) {
       throw new RangeError(`Valuation for Visit ${visitId} exceeds DECIMAL(18,2).`);
     }

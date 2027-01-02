@@ -186,7 +186,8 @@ test('storage access failures also block submission without discarding saved ent
 });
 
 test('payment history keeps using original amount or latest correction amount', () => {
-  assert.match(repository, /COALESCE\(\(SELECT c\.corrected_amount FROM delivery_payment_corrections/);
+  assert.match(repository, /latestCorrectionAmount/);
+  assert.match(repository, /orderedCorrectionRows/);
   assert.match(repository, /sumDeliveryPaymentAmounts\(payments\.map\(\(payment\) => payment\.amount\)\)/);
   assert.match(hook, /sumDeliveryPaymentAmounts\(payments\.map\(\(payment\) => payment\.amount\)\)/);
 });

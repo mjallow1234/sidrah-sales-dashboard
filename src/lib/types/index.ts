@@ -467,8 +467,8 @@ export interface DeliveryPaymentCorrection {
   operation_id: string;
   payment_id: string;
   delivery_id: string;
-  previous_amount: number;
-  corrected_amount: number;
+  previous_amount: string;
+  corrected_amount: string;
   reason: string;
   corrected_by: string;
   corrected_by_name?: string;

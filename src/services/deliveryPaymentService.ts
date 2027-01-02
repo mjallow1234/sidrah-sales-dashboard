@@ -4,7 +4,7 @@ import type { DeliveryPaymentCorrection, DeliveryPaymentHistory, DeliveryPayment
 import { DeliveryPaymentRepository } from '@/repositories/DeliveryPaymentRepository';
 import { NotFoundError } from '@/repositories/errors';
 import { createDeliveryPaymentFingerprint, normalizeDeliveryPaymentIdempotencyKey, runDeliveryPaymentIdempotentWrite } from '@/lib/deliveryPaymentIdempotency.mjs';
-import { parseDeliveryPaymentAmount } from '@/lib/deliveryPaymentInput.mjs';
+import { parseDeliveryPaymentAmount, parseDeliveryPaymentCorrectionAmount } from '@/lib/deliveryPaymentInput.mjs';
 
 export class DeliveryPaymentHttpError extends Error {
   public readonly status: number;
@@ -103,12 +103,10 @@ export async function recordDeliveryPayment(deliveryId: string, value: unknown, 
   }
 }
 
-function correctionAmount(value: unknown): number {
-  if (value === '' || (typeof value === 'string' && !value.trim())) throw new DeliveryPaymentHttpError(400, 'Corrected amount is required.');
-  const amount = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(amount) || amount < 0) throw new DeliveryPaymentHttpError(400, 'Corrected amount must be zero or greater.');
-  if (Math.round(amount * 100) !== amount * 100) throw new DeliveryPaymentHttpError(400, 'Corrected amount can have at most two decimal places.');
-  return amount;
+function correctionAmount(value: unknown): string {
+  const parsed = parseDeliveryPaymentCorrectionAmount(value);
+  if (!parsed) throw new DeliveryPaymentHttpError(400, 'Corrected amount must be a valid non-negative amount with at most two decimal places.');
+  return parsed.amount;
 }
 
 function correctionReason(value: unknown): string {

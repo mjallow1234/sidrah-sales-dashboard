@@ -1,4 +1,5 @@
 import type { Product, Transaction, VendorInventory } from '@/lib/types';
+import { resolveHistoricalLineValuation } from './historicalValuationPolicy.mjs';
 
 export interface VendorProductAccount {
   vendor_id: string;
@@ -9,9 +10,12 @@ export interface VendorProductAccount {
   expected_cash: number;
   cash_received: number;
   balance_owed: number | null;
+  historical_supplied_quantity?: number;
+  historical_supplied_value?: number | null;
   unresolved?: boolean;
   unresolved_quantity?: number;
   verified_balance_owed?: number;
+  valuation_reason?: string;
 }
 
 export function mergeCompleteTrackedProductAccounts(
@@ -81,12 +85,13 @@ export function calculateVendorProductAccounts(
   products: Product[],
 ): VendorProductAccount[] {
   const names = new Map(products.map((product) => [product.product_id, product.product_name]));
+  const prices = new Map(products.map((product) => [product.product_id, Number(product.default_unit_price ?? 0)]));
   const accounts = new Map<string, VendorProductAccount & { unresolved: boolean }>();
   const ensure = (vendorId: string, productId: string, vendorName?: string, productName?: string | null) => {
     const key = `${vendorId}::${productId}`;
     const existing = accounts.get(key);
     if (existing) return existing;
-    const account = {
+    const account: VendorProductAccount & { unresolved: boolean } = {
       vendor_id: vendorId,
       vendor_name: vendorName || vendorId,
       product_id: productId,
@@ -95,6 +100,8 @@ export function calculateVendorProductAccounts(
       expected_cash: 0,
       cash_received: 0,
       balance_owed: null,
+      historical_supplied_quantity: 0,
+      historical_supplied_value: 0,
       unresolved: false,
       unresolved_quantity: 0,
     };
@@ -120,15 +127,26 @@ export function calculateVendorProductAccounts(
     for (const line of lines) {
       const account = ensure(transaction.vendor_id, line.product_id, transaction.vendor_name, line.product_name);
       const quantity = Number(line.quantity ?? 0);
+      const resolved = resolveHistoricalLineValuation({
+        quantity,
+        explicitChargeableValue: line.chargeable_value,
+        unitPriceSnapshot: line.unit_price,
+        catalogueUnitPrice: prices.get(line.product_id) ?? 0,
+        explicitFreeQuantity: line.free_quantity,
+      });
       const unitPrice = Number(line.unit_price ?? 0);
-      const chargeableValue = line.chargeable_value !== '' && line.chargeable_value != null
-        ? Number(line.chargeable_value)
-        : quantity > 0 && unitPrice > 0 ? quantity * unitPrice : 0;
+      const isExplicitFreeStock = resolved.status === 'free';
+      const chargeableValue = resolved.chargeable_value == null ? 0 : Number(resolved.chargeable_value);
       account.supplied_quantity += quantity;
       account.expected_cash += chargeableValue;
-    if (quantity > 0 && chargeableValue <= 0 && unitPrice <= 0) {
+    account.historical_supplied_quantity = (account.historical_supplied_quantity ?? 0) + quantity;
+    account.historical_supplied_value = (account.historical_supplied_value ?? 0) + chargeableValue;
+    if (quantity > 0 && chargeableValue <= 0 && unitPrice <= 0 && !isExplicitFreeStock) {
       account.unresolved = true;
       account.unresolved_quantity = (account.unresolved_quantity ?? 0) + quantity;
+      account.valuation_reason = resolved.reason === 'missing_product_price'
+        ? 'Historical price unavailable because the corresponding product record has no positive default price.'
+        : 'Historical valuation is unavailable.';
     }
     }
     if (transaction.payment_allocations && transaction.payment_allocations.length > 0) {
@@ -147,14 +165,22 @@ export function calculateVendorProductAccounts(
     const openingQuantity = Math.max(totalReceived - account.supplied_quantity - transferIn, 0);
     const lifetimeReceived = Math.max(totalReceived - openingQuantity, 0);
     const extraQuantity = Math.max(lifetimeReceived - account.supplied_quantity, 0);
-    // Inventory without a persisted valuation is unresolved. The current
-    // catalogue price is not evidence of the original supply valuation.
-    const unitValue = Number(inventory.average_unit_value ?? 0);
-    account.supplied_quantity += extraQuantity;
-    account.expected_cash += extraQuantity > 0 && unitValue > 0 ? extraQuantity * unitValue : 0;
-    if (extraQuantity > 0 && unitValue <= 0) {
+    // Opening-only inventory has no visit snapshot. Under the approved stable
+    // product-price policy, a zero stored inventory valuation is resolved from
+    // the immutable product price when the product is reliably identified.
+    const unitValue = Number(inventory.average_unit_value ?? 0) > 0
+      ? Number(inventory.average_unit_value)
+      : (prices.get(inventory.product_id) ?? 0);
+    const openingValue = openingQuantity > 0 && unitValue > 0 ? openingQuantity * unitValue : 0;
+    account.supplied_quantity += openingQuantity + extraQuantity;
+    account.expected_cash += openingValue + (extraQuantity > 0 && unitValue > 0 ? extraQuantity * unitValue : 0);
+    account.historical_supplied_quantity = Math.max(account.historical_supplied_quantity ?? 0, totalReceived);
+    account.historical_supplied_value = unitValue > 0
+      ? Math.max(account.historical_supplied_value ?? 0, totalReceived * unitValue)
+      : account.historical_supplied_value;
+    if (openingQuantity > 0 && unitValue <= 0 || extraQuantity > 0 && unitValue <= 0) {
       account.unresolved = true;
-      account.unresolved_quantity = (account.unresolved_quantity ?? 0) + extraQuantity;
+      account.unresolved_quantity = (account.unresolved_quantity ?? 0) + openingQuantity + extraQuantity;
     }
     const removedQuantity = Number(inventory.transfer_out_quantity ?? 0) + Number(inventory.retrieval_quantity ?? 0);
     // Product Summary represents the current attributable product account, so
@@ -163,6 +189,10 @@ export function calculateVendorProductAccounts(
     // means a compensating reversal restores the original quantity/value.
     account.supplied_quantity -= removedQuantity;
     account.expected_cash -= removedQuantity > 0 && unitValue > 0 ? removedQuantity * unitValue : 0;
+    // Retrieval changes the net retained account; it does not erase the
+    // historical supply record.
+    account.historical_supplied_quantity = Math.max(account.historical_supplied_quantity ?? 0, account.supplied_quantity + removedQuantity, totalReceived);
+    if (unitValue > 0) account.historical_supplied_value = Math.max(account.historical_supplied_value ?? 0, totalReceived * unitValue);
     if (removedQuantity > 0 && unitValue <= 0) {
       account.unresolved = true;
       account.unresolved_quantity = (account.unresolved_quantity ?? 0) + removedQuantity;

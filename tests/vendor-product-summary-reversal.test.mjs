@@ -16,9 +16,9 @@ test('legacy Product Summary nets an admin retrieval reversal exactly once', () 
   assert.match(route, /reversal_visit\.is_reversed = TRUE/);
 });
 
-test('Product Summary never substitutes a current catalogue price for an unvalued historical supply', () => {
-  assert.doesNotMatch(calculator, /prices\.get\(line\.product_id\)/);
-  assert.doesNotMatch(calculator, /prices\.get\(inventory\.product_id\)/);
+test('Product Summary uses the approved stable product price for a reliably identified unvalued historical supply', () => {
+  assert.match(calculator, /prices\.get\(line\.product_id\)/);
+  assert.match(calculator, /isExplicitFreeStock/);
   assert.match(calculator, /chargeable_value: String\(transaction\.expected_cash/);
   assert.match(calculator, /const unitValue = Number\(inventory\.average_unit_value/);
 });
@@ -30,6 +30,13 @@ test('Product Summary uses tracked net values only when tracking reconciles exac
   assert.match(calculator, /trackingReconciles/);
   assert.match(shell, /productFinancials\.reconciliationDifference/);
   assert.match(shell, /mergeCompleteTrackedProductAccounts/);
+});
+
+test('Product Summary uses the same effective payment-context balance for outstanding amounts', () => {
+  assert.match(shell, /useVisitPaymentContextQuery\(vendorId\)/);
+  assert.match(shell, /effectiveBalanceByProduct/);
+  assert.match(shell, /outstanding_value == null \? account\.balance_owed : Number\(effective\.outstanding_value\)/);
+  assert.match(shell, /Historical quantity and valuation fields/);
 });
 
 test('Vendor Details labels compensated retrievals as reversed and retains traceability', () => {

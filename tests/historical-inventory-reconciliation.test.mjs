@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+
+const service = fs.readFileSync('src/services/historicalInventoryReconciliationService.ts', 'utf8');
+const route = fs.readFileSync('src/app/api/inventory-reconciliation/route.ts', 'utf8');
+const migration = fs.readFileSync('db/migrations/0066_historical_inventory_reconciliation.sql', 'utf8');
+const page = fs.readFileSync('src/app/vendor-adjustments/page.tsx', 'utf8');
+
+assert.match(service, /inventory_reconciliation_adjustments/);
+assert.match(service, /historical_stock_movement_corrections/);
+assert.match(service, /createPhysicalInventoryAdjustment/);
+assert.match(service, /createHistoricalStockMovementCorrection/);
+assert.match(service, /Subsequent physical activity makes this reversal unsafe/);
+assert.match(service, /adjustment_id<>\?/);
+assert.match(service, /Subsequent movement correction exists; reversal is unsafe/);
+assert.match(service, /No company stock, supply, payment, obligation, accountability or commission record is created/);
+assert.match(service, /UPDATE vendor_balances SET total_expected_cash=total_expected_cash\+\?, balance_owed=balance_owed\+\?/);
+assert.match(route, /isAdminRole\(session\.role\)/);
+assert.match(route, /preview-physical/);
+assert.match(route, /reverse-movement/);
+assert.match(migration, /CREATE TABLE IF NOT EXISTS inventory_reconciliation_adjustments/);
+assert.match(migration, /CREATE TABLE IF NOT EXISTS historical_stock_movement_corrections/);
+assert.match(migration, /trg_inventory_reconciliation_no_update/);
+assert.match(migration, /trg_stock_correction_no_delete/);
+assert.match(page, /Inventory Reconciliation/);
+assert.match(page, /Physical inventory quantity/);
+assert.match(page, /Historical retrieval movement/);
+assert.match(page, /Preview inventory correction/);
+assert.match(page, /Confirm inventory correction/);
+console.log('historical inventory reconciliation contract tests passed');

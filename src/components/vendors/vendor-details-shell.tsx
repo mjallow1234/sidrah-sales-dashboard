@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useAuthQuery, useDeleteVendorMutation, useTransactionsByVendorQuery, useVendorBalanceQuery, useVendorInventoryQuery, useVendorQuery, useProductsQuery, useAdminActivityQuery, useVendorProductFinancialsQuery, useStockRetrievalReversalPreviewQuery, useReverseStockRetrievalMutation, useCompensateStockRetrievalDispositionMutation } from '@/lib/hooks/queries';
+import { useAuthQuery, useDeleteVendorMutation, useTransactionsByVendorQuery, useVendorBalanceQuery, useVendorInventoryQuery, useVendorQuery, useProductsQuery, useAdminActivityQuery, useVendorProductFinancialsQuery, useVisitPaymentContextQuery, useStockRetrievalReversalPreviewQuery, useReverseStockRetrievalMutation, useCompensateStockRetrievalDispositionMutation } from '@/lib/hooks/queries';
 import { TransactionTable } from '@/components/vendors/transaction-table';
 import { MobileBottomNav } from '@/components/ui/mobile-bottom-nav';
 import { isAdminOrSupervisorRole, isAdminRole } from '@/lib/authorization';
@@ -98,6 +98,7 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     isError: productsError,
   } = useProductsQuery();
   const { data: productFinancials, isLoading: productFinancialsLoading, isError: productFinancialsError } = useVendorProductFinancialsQuery(vendorId, Boolean(session?.valid) && canViewProductFinances);
+  const { data: effectivePaymentContext } = useVisitPaymentContextQuery(vendorId);
   const {
     data: stockMovements,
     isLoading: stockMovementsLoading,
@@ -152,16 +153,26 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
     Number(productFinancials.reconciliationDifference ?? NaN) === 0,
   );
   const productNames = new Map((products ?? []).map((product) => [product.product_id, product.product_name]));
+  const effectiveBalanceByProduct = new Map((effectivePaymentContext?.product_balances ?? []).map((row: any) => [String(row.product_id), row]));
   const productAccounts = applyVendorProductAdjustments(mergeCompleteTrackedProductAccounts(
     legacyProductAccounts,
     productFinancials?.products ?? [],
     productTrackingReconciles,
-  ), adjustmentHistory, productNames).map((account) => ({
-    ...account,
-    chargeable_value: account.expected_cash,
-    balance_remaining: account.balance_owed,
-    verified_balance_remaining: account.verified_balance_owed ?? account.balance_owed,
-  }));
+  ), adjustmentHistory, productNames).map((account) => {
+    const effective = effectiveBalanceByProduct.get(String(account.product_id));
+    const effectiveBalance = effective?.outstanding_value == null ? account.balance_owed : Number(effective.outstanding_value);
+    return {
+      ...account,
+      // Product Summary and Record Visit now display the same authoritative
+      // effective outstanding value. Historical quantity and valuation fields
+      // remain sourced from the reporting account and are not overwritten.
+      balance_owed: effectiveBalance,
+      verified_balance_owed: effectiveBalance,
+      chargeable_value: account.expected_cash,
+      balance_remaining: effectiveBalance,
+      verified_balance_remaining: effectiveBalance,
+    };
+  });
   const settledProductAccounts = productAccounts.filter((account) => !account.unresolved && account.balance_remaining !== null && account.balance_remaining <= 0.005);
   const outstandingProductAccounts = productAccounts.filter((account) => account.unresolved || account.balance_remaining === null || account.balance_remaining > 0.005);
   const vendorCredit = vendorBalance?.balance_owed != null && vendorBalance.balance_owed < 0
@@ -196,11 +207,13 @@ export function VendorDetailsShell({ vendorId }: VendorDetailsShellProps) {
       </p>
       <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
         <div><dt className="text-slate-500">Total Supplied</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryAmount(account.supplied_quantity)}</dd></div>
+        {account.historical_supplied_quantity != null && account.historical_supplied_quantity !== account.supplied_quantity ? <div><dt className="text-slate-500">Historical supplied</dt><dd className="mt-1 font-semibold text-slate-900">{formatProductSummaryAmount(account.historical_supplied_quantity)} units</dd></div> : null}
+        {account.historical_supplied_value != null && account.historical_supplied_value !== account.expected_cash ? <div><dt className="text-slate-500">Historical supplied value</dt><dd className="mt-1 font-semibold text-slate-900">GMD {formatProductSummaryAmount(account.historical_supplied_value)}</dd></div> : null}
         <div><dt className="text-slate-500">Expected Cash</dt><dd className="mt-1 font-semibold text-slate-900">{account.unresolved && Number(account.chargeable_value ?? 0) <= 0 ? 'Unavailable' : `GMD ${formatProductSummaryAmount(account.chargeable_value)}`}</dd></div>
         <div><dt className="text-slate-500">Cash Received</dt><dd className="mt-1 font-semibold text-slate-900">GMD {formatProductSummaryAmount(account.cash_received)}</dd></div>
         <div><dt className="text-slate-500">Verified Balance Owed</dt><dd className="mt-1 font-semibold text-slate-900">{account.verified_balance_remaining == null || (account.unresolved && Number(account.verified_balance_remaining) <= 0) ? 'Unavailable' : `GMD ${formatProductSummaryAmount(account.verified_balance_remaining)}`}</dd></div>
       </dl>
-      {account.unresolved ? <p className="mt-3 text-xs text-amber-800">{Number(account.unresolved_quantity ?? 0).toLocaleString()} historical unit(s) have unresolved valuation. The amount above is the verified component only.</p> : null}
+      {account.unresolved ? <p className="mt-3 text-xs text-amber-800">{Number(account.unresolved_quantity ?? 0).toLocaleString()} historical unit(s) have unresolved valuation. {account.valuation_reason ?? 'The amount above is the verified component only.'}</p> : null}
     </article>
   );
 

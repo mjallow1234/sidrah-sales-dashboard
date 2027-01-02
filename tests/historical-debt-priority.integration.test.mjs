@@ -15,7 +15,7 @@ const secret = new TextEncoder().encode('3gYBfJQtyU0qfJ/0olGeaM8GB76Ykiula15rEcp
 const admin = 'U_8J_ADMIN';
 const agent = 'T8C-A2';
 const run = Date.now();
-const vendor = `V-HIST-${String(run).slice(-10)}`;
+const vendor = `V${String(run).slice(-3)}`;
 const q = async (sql, params = []) => (await db.execute(sql, params))[0];
 const token = await new SignJWT({ userId: admin, role: 'admin', name: 'Upgrade 8J Admin' }).setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setIssuedAt().setExpirationTime('1h').sign(secret);
 const headers = { cookie: `sidrah_session=${token}`, 'content-type': 'application/json' };
@@ -45,7 +45,7 @@ try {
   await q(`INSERT INTO product_commission_rates (rate_id,product_id,commission_amount,effective_from,effective_to,status,configured_by,configuration_reason)
            VALUES (?,?,?,NOW(),NULL,'published',?,?)`, [`RATE-HIST-${run}`, 'T8C-P1', '20.00', admin, 'Historical debt priority integration test']);
 
-  await api('/api/visit', { vendor_id: vendor, product_id: 'T8C-P1', sales_rep_id: agent, stock_added: 5, stock_sold: 0, cash_collected: 0, unit_price: 800, payment_method: 'cash', client_transaction_id: `HIST-SUPPLY-${run}`, notes: 'Historical priority integration supply' });
+await api('/api/visit', { vendor_id: vendor, product_id: 'T8C-P1', sales_rep_id: agent, stock_added: 5, stock_sold: 0, cash_collected: 0, unit_price: 800, payment_method: 'cash', restock_date: '2026-12-20', client_transaction_id: `HIST-SUPPLY-${run}`, notes: 'Historical priority integration supply' });
   await api('/api/visit', { vendor_id: vendor, product_id: 'T8C-P1', sales_rep_id: agent, cash_collector_user_id: agent, stock_added: 0, stock_sold: 0, cash_collected: 4000, unit_price: 800, payment_method: 'cash', payment_reference: `HIST-PAY-1-${run}`, cash_collection_date: '2026-12-29', client_transaction_id: `HIST-PAY-1-${run}`, notes: 'Historical debt first' });
   let [allocations] = await db.query(`SELECT pae.allocation_method,pae.amount,pae.reason,pae.obligation_id FROM product_payment_allocation_entries pae JOIN product_payment_sources ps ON ps.payment_id=pae.payment_id WHERE ps.vendor_id=? ORDER BY pae.created_at`, [vendor]);
   assert.equal(allocations.length, 1);
